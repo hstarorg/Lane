@@ -3,13 +3,16 @@ package db
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -17,16 +20,25 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func Open(ctx context.Context, dsn string) (*bun.DB, error) {
-	// shortcut: passes nil migrationsFS while P0 has zero tables, embed migrations/{sqlite,postgres}/*.sql when 00001 lands
-	return openDB(ctx, dsn, nil)
-}
+//go:embed migrations/sqlite/*.sql
+var sqliteMigrationsFS embed.FS
 
-func openDB(ctx context.Context, dsn string, migrations fs.FS) (*bun.DB, error) {
+//go:embed migrations/postgres/*.sql
+var postgresMigrationsFS embed.FS
+
+func Open(ctx context.Context, dsn string) (*bun.DB, error) {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		return openPostgres(ctx, dsn, migrations)
+		sub, err := fs.Sub(postgresMigrationsFS, "migrations/postgres")
+		if err != nil {
+			return nil, fmt.Errorf("sub postgres migrations: %w", err)
+		}
+		return openPostgres(ctx, dsn, sub)
 	}
-	return openSQLite(ctx, dsn, migrations)
+	sub, err := fs.Sub(sqliteMigrationsFS, "migrations/sqlite")
+	if err != nil {
+		return nil, fmt.Errorf("sub sqlite migrations: %w", err)
+	}
+	return openSQLite(ctx, dsn, sub)
 }
 
 func openSQLite(ctx context.Context, rawDSN string, migrations fs.FS) (*bun.DB, error) {
@@ -56,7 +68,7 @@ func openSQLite(ctx context.Context, rawDSN string, migrations fs.FS) (*bun.DB, 
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
-	if err := runMigrations(ctx, sqldb, "sqlite3", migrations); err != nil {
+	if err := Migrate(ctx, sqldb, "sqlite3", migrations); err != nil {
 		_ = sqldb.Close()
 		return nil, err
 	}
@@ -64,22 +76,32 @@ func openSQLite(ctx context.Context, rawDSN string, migrations fs.FS) (*bun.DB, 
 }
 
 func openPostgres(ctx context.Context, dsn string, migrations fs.FS) (*bun.DB, error) {
-	sqldb, err := sql.Open("pgx", dsn)
+	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open postgres: %w", err)
+		return nil, fmt.Errorf("parse postgres config: %w", err)
 	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = make(map[string]string)
+	}
+	if _, ok := cfg.RuntimeParams["statement_timeout"]; !ok {
+		cfg.RuntimeParams["statement_timeout"] = "15000" // 15s default slow-query guard
+	}
+	sqldb := stdlib.OpenDB(*cfg)
+	sqldb.SetMaxOpenConns(20)
+	sqldb.SetMaxIdleConns(5)
+	sqldb.SetConnMaxLifetime(30 * time.Minute)
 	if err := sqldb.PingContext(ctx); err != nil {
 		_ = sqldb.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
-	if err := runMigrations(ctx, sqldb, "postgres", migrations); err != nil {
+	if err := Migrate(ctx, sqldb, "postgres", migrations); err != nil {
 		_ = sqldb.Close()
 		return nil, err
 	}
 	return bun.NewDB(sqldb, pgdialect.New()), nil
 }
 
-func runMigrations(ctx context.Context, sqldb *sql.DB, gooseDialect string, fsys fs.FS) error {
+func Migrate(ctx context.Context, sqldb *sql.DB, gooseDialect string, fsys fs.FS) error {
 	if fsys == nil {
 		return nil
 	}
