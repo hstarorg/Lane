@@ -49,24 +49,20 @@ Go 社区主流 Web 框架本质均为“HTTP 路由 + 中间件微框架”。�
 
 ---
 
-## ADR-04：认证（AuthN）与权限控制（AuthZ）—— 选择标准库结构化 `sessions` 表 + 原生 Go RBAC 中间件
+## ADR-04：认证与会话管控 —— 选择单人系统 + 标准库结构化 `sessions` 表（在线可视与即时踢人）
 
 ### 1. 会话与认证方案对比
 在**前后端同源单二进制 + 自带 SQLite/PostgreSQL 数据库 + 含 SSE/WebSocket 流式连接**架构下：
 
 | 候选方案 | 核心机制 | 权衡评估 | 结论 |
 | :--- | :--- | :--- | :--- |
-| **标准库自建结构化 `sessions` 表** | `crypto/rand.Text()` 生成高熵 Token + 库内仅存 `SHA-256` 哈希 + 透明业务列（`user_id`、`ip`、`user_agent`、`expires_at`）+ Echo 原生 `HttpOnly; SameSite=Lax` Cookie（`Secure` 按请求实际 HTTPS 协议动态判定，避免绑死 `Env == "prod"` 导致内网纯 HTTP 自托管无法登录） | **1. 流式天然兼容**：浏览器原生 `EventSource`（SSE）与 `WebSocket` 不支持自定义 `Authorization` 请求头，同源 `HttpOnly` Cookie 可自动安全携带，无需在 URL Query 裸奔传 Token；<br>**2. 秒级按人踢下线**：透明 `user_id` 索引支持一行 SQL 踢掉离职/改密用户的所有设备（并可与机器 API Token `lane_pat_*` 共用哈希鉴权逻辑）；<br>**3. 零流式干扰**：常规鉴权中间件仅只读 Cookie，无响应缓冲包装，对 SSE `Flusher` 与 WS Upgrade 零干扰；<br>**4. 100% 复用项目 `*bun.DB` 双库**，代码不足百行 | **采用** |
-| **`alexedwards/scs/v2`** | 通用键值袋服务端 Session（`token`、`data [gob 二进制 BLOB]`、`expiry`） | 为传统 SSR 页面随时读写会话袋设计：`user_id` 序列化藏在二进制 `BLOB` 中难以按用户 SQL 批量踢下线；官方 Store 与项目 `Bun` 割裂；`LoadAndSave` 拦截包装 `ResponseWriter` 在 SSE/WS 流式路由上需额外绕行 | 不采用 |
-| **`echo-contrib/v5/session`** | 基于 `gorilla/sessions` | 默认偏客户端加密 Cookie 存储（服务端不落库），无法按用户主动强制吊销且受 4KB 限制 | 不采用 |
-| **`echo-jwt/v5` + `golang-jwt/v5`** | 无状态 JWT | 单体控制面自带 DB 无免查库收益，却带来无法即时吊销（补黑名单表则退回有状态 Session）与前端双 Token 刷新复杂度 | 不采用 |
+| **标准库自建标准 `sessions` 表** | `crypto/rand.Text()` 生成高熵 Token + 标准 6 列关系+KV 结构（`id`、可空 `user_id`、`token_hash`、`data JSONB`、`expires_at`、`created_at`）+ Echo 原生 `HttpOnly; SameSite=Lax` Cookie（`Secure` 按请求实际 HTTPS 协议动态判定）；登录/登出/踢人时的 IP、UA 等审计信息统一记入 `slog` 日志 | **1. 流式天然兼容**：浏览器原生 `EventSource`（SSE）不支持自定义 `Authorization` 请求头，同源 `HttpOnly` Cookie 自动安全携带；<br>**2. 兼顾按人统计踢人与动态扩展袋**：`user_id` 部分索引支撑按人头统计活跃会话与一键踢下线（直接 `DELETE`），可空 `user_id` + `data JSONB` 兼容登录前匿名受信状态暂存与会话上下文自由扩展；<br>**3. 零流式干扰**：鉴权中间件仅只读校验，无响应缓冲包装，对 SSE `Flusher` 零干扰；<br>**4. 100% 复用项目 `*bun.DB` 双库**，代码不足百行 | **采用** |
+| **`alexedwards/scs/v2`** | 通用键值袋服务端 Session（`token`、`data [gob 二进制 BLOB]`、`expiry`） | 为传统 SSR 页面随时读写会话袋设计：会话设备元信息序列化藏在二进制 `BLOB` 中，无法直接用于在线会话列表查询与精确踢人；官方 Store 与项目 `Bun` 割裂；`LoadAndSave` 包装 `ResponseWriter` 在流式路由上需额外绕行 | 不采用 |
+| **`echo-contrib/v5/session`** | 基于 `gorilla/sessions` | 默认偏客户端加密 Cookie 存储（服务端不落库），无法查看在线设备与主动强制踢下线 | 不采用 |
+| **`echo-jwt/v5` + `golang-jwt/v5`** | 无状态 JWT | 自带 DB 无免查库收益，却无法做在线会话列表与即时踢人（补有状态会话表则退回方案一） | 不采用 |
 
-### 2. 权限控制（RBAC）方案对比
-| 候选方案 | 权衡评估 | 结论 |
-| :--- | :--- | :--- |
-| **原生 Go 强类型实现（零第三方框架）** | Gitea、Woodpecker CI、PocketBase 等主流 Go 单二进制开源项目的共同实践。约 100~150 行强类型角色/权限判定代码（收敛于 `internal/feature/auth` 切片的 `service.go` 与 `middleware.go`），零 DSL 学习成本、**无需双写同步外部策略表**，且可直接复用于列表分页 SQL `WHERE` 过滤 | **采用** |
-| **Apache Casbin v3** (`casbin/v3`) | 需引入 PERM DSL 与适配器依赖树；业务成员或环境绑定关系变更时必须额外双写同步弱类型的 `casbin_rule` 字符串表，且难以直接转换为复杂列表分页的 SQL 过滤条件 | 偏重，不采用 |
-| **OPA SDK (`opa/v1/rego`) / OpenFGA** | OPA 编入二进制体积膨胀明显（10MB+）且 Rego 门槛高；OpenFGA 需独立部署外部服务破坏单二进制定位 | 排除 |
+### 2. 权限模型收敛（按单人产品定位直接砍掉 RBAC）
+PRD 明确系统面向**个人开发者 / 独立运维者单人使用**（唯一主人账号由首次启动 `/setup` 初始化）：不仅不引入 Casbin / OPA 等第三方权限引擎，连多用户管理与角色（RBAC）分支也一并砍除，实现零冗余复杂度。
 
 ---
 
@@ -95,10 +91,13 @@ Go 社区主流 Web 框架本质均为“HTTP 路由 + 中间件微框架”。�
 2. **不引入第三方配置库（`viper` / `koanf`）、彩色日志包装（`tint`）与冗余驱动开关**：标准库 `flag` + `os.Getenv` + `log/slog` 几十行代码即可解决；数据库连接配置收敛为单一 `-db`（`LANE_DB`），按 `postgres://` / `postgresql://` 前缀自动分流 PostgreSQL 与 SQLite，消除驱动与连接串配反风险。
 3. **不在 `Makefile` 中注入 `BUILD_TIME` / `COMMIT` ldflags，也不在 `go.mod` 中通过 `tool` 引入 `air`**：Go 标准库 `runtime/debug.ReadBuildInfo()` 已自动内嵌 `vcs.revision` / `vcs.time` / `vcs.modified`，省去每次 `date -u` 注入导致 Go 链接缓存失效与不可重现构建；`Makefile` 仅按需检测本机 `PATH` 中的 `air`，避免开发工具依赖混入 `go.mod`。
 4. **不在 `golang.org/x/crypto` 之上额外引入 `alexedwards/argon2id` 薄包装，也不预锁企业 SSO（`coreos/go-oidc/v3`）**：`internal/crypto` 直接基于官方 `x/crypto/argon2` + `crypto/subtle.ConstantTimeCompare` 实现；企业 OIDC/SSO 待明确提出需求时再按需接入。
-5. **全栈目录组合与命名决策 —— 后端 `5 个零业务依赖底座 + internal/feature/<业务>` 垂直切片 + 前端 `routes/`（薄 URL 地图）+ `features/<业务>`（厚业务实现）同构**：
-   - **砍掉顶层 `internal/model`，表结构以 `table_*.go` 并入 `internal/db`**：带 `bun` 标签的结构体本质是数据库表记录，收拢进 `internal/db/table_*.go`（`db.Environment`、`db.Release`）既避免顶层 `model` 沦为混放 HTTP DTO 的大杂烩，又与引擎文件 `db.go` 清晰区分，同时彻底破除各垂直业务包跨表查询的循环依赖。错误包命名为 `internal/errs` 以避让内置 `error` 并消除与 `app` 的前缀混淆。
+5. **领域模型与节点接入裁剪 —— `Project + Target + Release` 三元收敛与同二进制本机内建/反向 Agent**：
+   - **砍掉“产品线（Product）”、“多环境（`dev/staging/prod`）”矩阵与跨异构双配置槽位**：单人扁平场景下以 **`Project`（项目）** 为唯一核心编排单元（创建时固定 `target_type` 为 `docker_compose` 或 `kubernetes`，仅维护单份 `manifest_yaml`，杜绝跨异构类型回滚冲突与空置字段），允许在项目上切换**同类型**的 **`Target`（部署目标）**，每次部署生成包含 5 个显式步骤的不可变 **`Release`**。
+   - **砍掉服务端直连 SSH / 远端 Kubeconfig 存储与独立 Agent 二进制**：Server 启动自动探测本机 `/var/run/docker.sock` 或 K8s In-Cluster 环境并激活内置 `local` 目标（免重复装 Agent）；跨机场景复用同一个 `lane` 二进制通过 `lane -agent` 主动外连标准 WebSocket（自适应 `ws://` / `wss://`），远端零入站端口。
+6. **全栈目录组合与命名决策 —— 后端 `5 个零业务依赖底座 + internal/feature/<业务>` 垂直切片 + 前端 `routes/`（薄 URL 地图）+ `features/<业务>`（厚业务实现）同构**：
+   - **砍掉顶层 `internal/model`，表结构以 `table_*.go` 并入 `internal/db`**：带 `bun` 标签的结构体收拢进 `internal/db/table_*.go`（`db.Target`、`db.Project`、`db.Release`），既避免顶层 `model` 沦为混放 HTTP DTO 的大杂烩，又破除各垂直业务包跨表查询的循环依赖。错误包命名为 `internal/errs` 以避让内置 `error`。
    - **砍掉 `Repository / DAL` 层**：`*bun.DB` 本身已屏蔽双库方言与结构体扫描，`service.go` 直接持有 `*bun.DB` 查表与开事务（`RunInTx`），消除 `1:1` 透传样板代码。
-   - **符合各自语言母语规范的垂直切片命名（`internal/feature/*` ↔ `web/src/features/*`）与顶层依赖反转**：避开在 Go 中特指 `go.mod` 的 `module` 以及前端易与 `node_modules`/CSS Modules 混淆的 `modules`，统一采用两门语言垂直切片架构的正统词根 `feature / features`。路由注册由最顶层 `cmd/lane/main.go` 完成（将 `auth` 鉴权中间件与各 `feature/*` 注册挂载至 `internal/server`），确保 `internal/{errs,crypto,db,provider,server}` 五个技术底座包 100% 零业务反向依赖，且各业务切片之间平行正交、互不横向耦合。
-   - **前端顶层“薄 `routes/` + 厚 `features/`”，砍掉 `components/layout/` 单处包装**：在 `web/src/` 第一级直接放置 `routes/`（1:1 镜像 URL 树并负责跨特性区块拼装，唯一控制台外壳直接写在 `routes/_layout.tsx`，避免拆出 `components/layout/` 后因导航栏读取当前登录态而反向依赖 `features/auth`）与 `features/{auth,env,app,release}`（沉淀复杂组件、弹窗、API 与 TS 类型）。
-   - **原地零拷贝静态嵌入（`web/embed_*.go` + `ignore ./web/node_modules`）**：借鉴 Prometheus / PocketBase 主流做法，直接在 `web/` 根目录原地嵌入 `dist` 并由 `cmd/lane` 将 `fs.FS` 注入 `server`，消除 `cp -R` 往 `internal/server/` 源码目录拷贝前端构建产物的胶水步骤。
-   - **单复数各自遵循语言官方规范、内层业务域名 100% 单数对齐**：Go Package 目录按 Go 官方规范一律用单数（`cmd`、`db`、`provider`、`server`、`feature`），纯静态文件集合用复数（`docs/`、`migrations/`）；前端第一层分类容器沿用 React 生态标准用复数（`routes/`、`features/`、`components/`），内层具体业务域名与后端统一用单数（`auth`、`env`、`app`、`release`）。
+   - **符合各自语言母语规范的垂直切片命名（`internal/feature/*` ↔ `web/src/features/*`）与顶层依赖反转**：统一采用两门语言垂直切片正统词根 `feature / features`。路由注册由最顶层 `cmd/lane/main.go` 完成，确保 `internal/{errs,crypto,db,provider,server}` 五个技术底座包 100% 零业务反向依赖，且各业务切片之间平行正交、互不横向耦合。
+   - **前端顶层“薄 `routes/` + 厚 `features/`”，砍掉 `components/layout/` 单处包装**：在 `web/src/` 第一级直接放置 `routes/`（1:1 镜像 URL 树，唯一控制台外壳直接写在 `routes/_layout.tsx`）与 `features/{auth,target,project,release}`（沉淀复杂组件、弹窗、API 与 TS 类型）。
+   - **原地零拷贝静态嵌入（`web/embed_*.go` + `ignore ./web/node_modules`）**：直接在 `web/` 根目录原地嵌入 `dist` 并由 `cmd/lane` 将 `fs.FS` 注入 `server`，消除 `cp -R` 拷贝构建产物的胶水步骤。
+   - **单复数各自遵循语言官方规范、内层业务域名 100% 单数对齐**：Go Package 目录一律用单数（`cmd`、`db`、`provider`、`server`、`feature`），纯静态文件集合用复数（`docs/`、`migrations/`）；前端第一层分类容器用复数（`routes/`、`features/`、`components/`），内层具体业务域名与后端统一用单数（`auth`、`target`、`project`、`release`）。

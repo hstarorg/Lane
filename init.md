@@ -39,12 +39,13 @@ lane/
 │       └── main.go                 # 单文件入口：flag/env 解析、slog 初始化、装配 db + web.DistFS -> server、优雅停机并 Close DB
 ├── internal/
 │   ├── db/
-│   │   ├── db.go                   # 单一连接串自动识别 SQLite/Postgres、SQLite _pragma 与单连接、Goose 迁移执行、返回 *bun.DB
-│   │   └── db_test.go              # :memory: SQLite 校验 PRAGMA、fstest.MapFS 驱动 Goose 迁移与事务提交/回滚
+│   │   └── db.go                   # 单一连接串自动识别 SQLite/Postgres、SQLite _pragma 与单连接、Goose 迁移执行、返回 *bun.DB
 │   └── server/                     # 纯 HTTP 引擎底座（零 feature/* 导入，仅 2 个实现文件）
 │       ├── server.go               # Echo v5 实例、BodyLimit/ReadHeaderTimeout 边界保护、JSON 错误处理、/healthz & /readyz & /api/v1/info
-│       ├── spa.go                  # 基于注入的 fs.FS 统一用 c.FileFS 实现 GET/HEAD 静态缓存分级与 SPA 回退
-│       └── server_test.go          # httptest + fstest.MapFS 验证 API 404 / 静态 404 / GET & HEAD / /index.html 无 301 / SPA 回退
+│       └── spa.go                  # 基于注入的 fs.FS 统一用 c.FileFS 实现 GET/HEAD 静态缓存分级与 SPA 回退
+├── tests/
+│   └── integration/
+│       └── foundation_test.go      # 集成测试：httptest + 真实 SQLite 校验路由边界、缓存头、PRAGMA、Goose 迁移与事务
 └── web/                            # 前端工程根目录（由 pnpm 管理，含原地嵌入桥接文件）
     ├── embed_prod.go               # //go:build embed  (//go:embed all:dist，返回 fs.FS)
     ├── embed_dev.go                # //go:build !embed (返回 nil)
@@ -515,15 +516,15 @@ clean: ## 清理所有构建临时产物
 
 ## 四、最小有效测试与落地验收步骤
 
-### 4.1 必含的两组核心测试
-1. **`internal/server/server_test.go`（直接注入 `fstest.MapFS` + `httptest`）**：
+### 4.1 必含的核心集成测试（`tests/integration/foundation_test.go`）
+1. **HTTP 与 SPA 路由边界（注入 `fstest.MapFS` + `httptest` + 真实 `:memory:` SQLite）**：
    - `GET /api/v1/info` -> `200` JSON；`GET /readyz` -> 真实 `:memory:` `db.PingContext` 返回 `200`；
    - `GET /api/v1/unknown` 与 `HEAD /api/v1/unknown` -> `404`（不被 SPA 回退吞掉，`HEAD` 无响应体）；
    - `GET /assets/app.js` 与 `HEAD /assets/app.js` -> `200` + `Cache-Control: public, max-age=31536000, immutable`；
    - `GET /assets/missing.js` -> `404`（不含 `immutable` 头、不返回 `index.html`）；
    - `GET /index.html` 与 `GET /environments` -> `200` `index.html` + `Cache-Control: no-cache`（无 `301` 重定向）。
-2. **`internal/db/db_test.go`**：
-   - `:memory:` SQLite 调用 `openDB(ctx, ":memory:", fstest.MapFS{"00001_test.sql": ...})`，验证 PRAGMA 生效、`goose.NewProvider` 迁移成功执行，以及 `RunInTx` 事务提交与回滚。
+2. **数据库底座与迁移验证**：
+   - 调用 `db.Open` 与 `db.Migrate(ctx, database.DB, "sqlite3", fstest.MapFS{"00001_test.sql": ...})`，验证 PRAGMA 生效、`0o750` 目录权限、`goose.NewProvider` 迁移成功执行，以及 `RunInTx` 事务提交与回滚。
 
 ### 4.2 落地执行顺序
 1. **后端底座**：`go mod init github.com/hstarorg/lane` -> `go mod edit -ignore=./web/node_modules` -> 拉取 P0 依赖 -> 实现 `cmd/lane/main.go`、`internal/{db,server}`、`web/embed_{prod,dev}.go` 及单测。
