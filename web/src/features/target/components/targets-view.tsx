@@ -333,7 +333,10 @@ export function TargetsView({
                           dotClass,
                         )}
                       />
-                      <span className="truncate font-mono text-sm font-medium text-foreground">
+                      <span
+                        title={target.name}
+                        className="truncate font-mono text-sm font-medium text-foreground"
+                      >
                         {target.name}
                       </span>
                       <span className="shrink-0 text-xs text-muted-foreground">
@@ -343,7 +346,15 @@ export function TargetsView({
 
                     <div className="flex min-w-0 items-center gap-2 pl-6 text-sm text-muted-foreground sm:pl-0">
                       <RuntimeIcon className="size-4 shrink-0" />
-                      <span className="truncate">
+                      <span
+                        title={
+                          target.runtime_version ||
+                          (target.target_type === "docker_compose"
+                            ? "Docker Compose"
+                            : "Kubernetes")
+                        }
+                        className="truncate"
+                      >
                         {target.runtime_version ||
                           (target.target_type === "docker_compose"
                             ? "Docker Compose"
@@ -418,16 +429,16 @@ export function TargetsView({
 
                 {expanded ? (
                   <div className="space-y-4 border-t border-border/60 bg-muted/20 px-6 py-4">
-                    <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-                      <div>
+                    <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:flex sm:flex-wrap sm:gap-x-10">
+                      <div className="min-w-0">
                         <dt className="text-xs text-muted-foreground">
                           Hostname
                         </dt>
-                        <dd className="mt-0.5 truncate font-mono text-sm text-foreground">
+                        <dd className="mt-0.5 break-all font-mono text-sm text-foreground">
                           {target.agent_info.hostname || "—"}
                         </dd>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <dt className="text-xs text-muted-foreground">
                           Platform
                         </dt>
@@ -437,7 +448,7 @@ export function TargetsView({
                             : "—"}
                         </dd>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <dt className="text-xs text-muted-foreground">
                           Last heartbeat
                         </dt>
@@ -447,15 +458,20 @@ export function TargetsView({
                             : formatLastSeen(target.last_seen_at)}
                         </dd>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <dt className="text-xs text-muted-foreground">
-                          Agent / work dir
+                          Agent
                         </dt>
-                        <dd className="mt-0.5 truncate font-mono text-sm text-foreground">
+                        <dd className="mt-0.5 font-mono text-sm text-foreground">
                           {target.agent_info.agent_version || "—"}
-                          {target.agent_info.work_dir
-                            ? ` · ${target.agent_info.work_dir}`
-                            : ""}
+                        </dd>
+                      </div>
+                      <div className="col-span-2 min-w-0">
+                        <dt className="text-xs text-muted-foreground">
+                          Work dir
+                        </dt>
+                        <dd className="mt-0.5 break-all font-mono text-sm text-foreground">
+                          {target.agent_info.work_dir || "—"}
                         </dd>
                       </div>
                     </dl>
