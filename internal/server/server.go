@@ -8,14 +8,34 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hstarorg/lane/internal/errs"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 	"github.com/uptrace/bun"
 )
 
 func New(database *bun.DB, uiFS fs.FS, version string) *echo.Echo {
+	defaultErrHandler := echo.DefaultHTTPErrorHandler(false)
 	e := echo.NewWithConfig(echo.Config{
 		Logger: slog.Default(),
+		HTTPErrorHandler: func(c *echo.Context, err error) {
+			if resp, uwErr := echo.UnwrapResponse(c.Response()); uwErr == nil && resp.Committed {
+				return
+			}
+			var appErr *errs.Error
+			if errors.As(err, &appErr) {
+				if c.Request().Method == http.MethodHead {
+					_ = c.NoContent(appErr.HTTPStatus)
+					return
+				}
+				_ = c.JSON(appErr.HTTPStatus, map[string]string{
+					"code":    appErr.Code,
+					"message": appErr.Message,
+				})
+				return
+			}
+			defaultErrHandler(c, err)
+		},
 	})
 
 	e.Use(middleware.Recover())

@@ -1,0 +1,230 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/hstarorg/lane/internal/crypto"
+	"github.com/hstarorg/lane/internal/db"
+	"github.com/hstarorg/lane/internal/errs"
+	"github.com/uptrace/bun"
+)
+
+const (
+	SessionTTL     = 7 * 24 * time.Hour
+	minUsernameLen = 2
+	maxUsernameLen = 32
+	minPasswordLen = 8
+	maxPasswordLen = 128
+)
+
+// Fixed dummy Argon2id hash used when username is missing to equalize login timing.
+const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+type Service struct {
+	db *bun.DB
+}
+
+func NewService(database *bun.DB) *Service {
+	return &Service{db: database}
+}
+
+func (s *Service) Initialized(ctx context.Context) (bool, error) {
+	exists, err := s.db.NewSelect().Model((*db.User)(nil)).Exists(ctx)
+	if err != nil {
+		return false, fmt.Errorf("check initialized: %w", err)
+	}
+	return exists, nil
+}
+
+func (s *Service) Setup(ctx context.Context, username, password string) (*db.User, *db.Session, string, error) {
+	cleanUser, err := validateUsername(username)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if err := validatePassword(password); err != nil {
+		return nil, nil, "", err
+	}
+
+	// Fast-fail before paying Argon2id cost when already initialized.
+	if initialized, err := s.Initialized(ctx); err != nil {
+		return nil, nil, "", err
+	} else if initialized {
+		return nil, nil, "", errs.Conflict("instance is already initialized")
+	}
+
+	pwHash, err := crypto.HashPassword(password)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("hash password: %w", err)
+	}
+
+	rawToken := rand.Text()
+	tokenHash := hashToken(rawToken)
+	now := time.Now().UTC()
+
+	user := &db.User{
+		Username:     cleanUser,
+		PasswordHash: pwHash,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	var session *db.Session
+
+	err = s.db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		exists, err := tx.NewSelect().Model((*db.User)(nil)).Exists(ctx)
+		if err != nil {
+			return fmt.Errorf("check users in tx: %w", err)
+		}
+		if exists {
+			return errs.Conflict("instance is already initialized")
+		}
+		if _, err := tx.NewInsert().Model(user).Exec(ctx); err != nil {
+			return db.WrapErr(err)
+		}
+		uid := user.ID
+		session = &db.Session{
+			UserID:    &uid,
+			TokenHash: tokenHash,
+			Data:      map[string]any{},
+			ExpiresAt: now.Add(SessionTTL),
+			CreatedAt: now,
+		}
+		if _, err := tx.NewInsert().Model(session).Exec(ctx); err != nil {
+			return db.WrapErr(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return user, session, rawToken, nil
+}
+
+func (s *Service) Login(ctx context.Context, username, password, prevToken string) (*db.User, *db.Session, string, error) {
+	cleanUser := strings.TrimSpace(username)
+	if cleanUser == "" || password == "" || len(password) > maxPasswordLen {
+		return nil, nil, "", errs.Unauthorized("invalid username or password")
+	}
+
+	user := new(db.User)
+	err := s.db.NewSelect().Model(user).Where("username = ?", cleanUser).Scan(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			_, _ = crypto.VerifyPassword(password, dummyPasswordHash)
+			return nil, nil, "", errs.Unauthorized("invalid username or password")
+		}
+		return nil, nil, "", fmt.Errorf("query user: %w", err)
+	}
+
+	ok, err := crypto.VerifyPassword(password, user.PasswordHash)
+	if err != nil || !ok {
+		return nil, nil, "", errs.Unauthorized("invalid username or password")
+	}
+
+	rawToken := rand.Text()
+	tokenHash := hashToken(rawToken)
+	now := time.Now().UTC()
+	uid := user.ID
+	session := &db.Session{
+		UserID:    &uid,
+		TokenHash: tokenHash,
+		Data:      map[string]any{},
+		ExpiresAt: now.Add(SessionTTL),
+		CreatedAt: now,
+	}
+
+	err = s.db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		if prevToken != "" {
+			if _, err := tx.NewDelete().Model((*db.Session)(nil)).Where("token_hash = ?", hashToken(prevToken)).Exec(ctx); err != nil {
+				return fmt.Errorf("delete previous session: %w", err)
+			}
+		}
+		if _, err := tx.NewInsert().Model(session).Exec(ctx); err != nil {
+			return db.WrapErr(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return user, session, rawToken, nil
+}
+
+func (s *Service) Authenticate(ctx context.Context, rawToken string) (*db.Session, *db.User, error) {
+	if rawToken == "" {
+		return nil, nil, errs.Unauthorized("authentication required")
+	}
+
+	session := new(db.Session)
+	err := s.db.NewSelect().
+		Model(session).
+		Where("token_hash = ?", hashToken(rawToken)).
+		Where("user_id IS NOT NULL").
+		Where("expires_at > ?", time.Now().UTC()).
+		Scan(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, errs.Unauthorized("session is invalid or expired")
+		}
+		return nil, nil, fmt.Errorf("lookup session: %w", err)
+	}
+
+	user := new(db.User)
+	err = s.db.NewSelect().Model(user).Where("id = ?", *session.UserID).Scan(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil, errs.Unauthorized("session is invalid or expired")
+		}
+		return nil, nil, fmt.Errorf("lookup user: %w", err)
+	}
+	return session, user, nil
+}
+
+func (s *Service) Logout(ctx context.Context, rawToken string) error {
+	if rawToken == "" {
+		return nil
+	}
+	_, err := s.db.NewDelete().
+		Model((*db.Session)(nil)).
+		Where("token_hash = ?", hashToken(rawToken)).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	return nil
+}
+
+func validateUsername(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if len(u) < minUsernameLen || len(u) > maxUsernameLen {
+		return "", errs.BadRequest("username must be between 2 and 32 characters")
+	}
+	for _, r := range u {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		isAllowedPunct := r == '.' || r == '_' || r == '-'
+		if !isLetter && !isDigit && !isAllowedPunct {
+			return "", errs.BadRequest("username may only contain letters, numbers, '.', '_', and '-'")
+		}
+	}
+	return u, nil
+}
+
+func validatePassword(password string) error {
+	if len(password) < minPasswordLen || len(password) > maxPasswordLen {
+		return errs.BadRequest("password must be between 8 and 128 characters")
+	}
+	return nil
+}
+
+func hashToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}

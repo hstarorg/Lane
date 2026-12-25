@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/hstarorg/lane/internal/db"
+	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/server"
 	"github.com/hstarorg/lane/web"
 )
@@ -55,6 +56,9 @@ func main() {
 	defer func() { _ = database.Close() }()
 
 	srv := server.New(database, web.DistFS(), buildVersion())
+	authSvc := auth.NewService(database)
+	auth.RegisterRoutes(srv.Group("/api/v1"), authSvc)
+
 	if err := server.Start(ctx, srv, cfg.Addr); err != nil {
 		slog.Error("server exited", "err", err)
 		os.Exit(1)
