@@ -3,6 +3,7 @@ package auth
 import (
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/hstarorg/lane/internal/db"
@@ -35,6 +36,18 @@ type meResponse struct {
 	SessionID int64        `json:"session_id"`
 }
 
+type sessionItemResponse struct {
+	ID        int64     `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	IsCurrent bool      `json:"is_current"`
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
 func RegisterRoutes(api *echo.Group, svc *Service) {
 	pub := api.Group("/auth")
 	pub.GET("/status", handleStatus(svc))
@@ -44,6 +57,10 @@ func RegisterRoutes(api *echo.Group, svc *Service) {
 
 	prot := api.Group("/auth", RequireAuth(svc))
 	prot.GET("/me", handleMe())
+	prot.GET("/sessions", handleListSessions(svc))
+	prot.DELETE("/sessions", handleRevokeOtherSessions(svc))
+	prot.DELETE("/sessions/:id", handleRevokeSession(svc))
+	prot.POST("/password", handleChangePassword(svc))
 }
 
 func handleStatus(svc *Service) echo.HandlerFunc {
@@ -148,6 +165,91 @@ func handleMe() echo.HandlerFunc {
 			User:      *toUserResponse(user),
 			SessionID: session.ID,
 		})
+	}
+}
+
+func handleListSessions(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		user := CurrentUser(c)
+		current := CurrentSession(c)
+		sessions, err := svc.ListSessions(c.Request().Context(), user.ID)
+		if err != nil {
+			return err
+		}
+		items := make([]sessionItemResponse, 0, len(sessions))
+		for _, s := range sessions {
+			items = append(items, sessionItemResponse{
+				ID:        s.ID,
+				CreatedAt: s.CreatedAt,
+				ExpiresAt: s.ExpiresAt,
+				IsCurrent: s.ID == current.ID,
+			})
+		}
+		return c.JSON(http.StatusOK, map[string]any{"sessions": items})
+	}
+}
+
+func handleRevokeSession(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id <= 0 {
+			return errs.BadRequest("invalid session id")
+		}
+		user := CurrentUser(c)
+		current := CurrentSession(c)
+		if err := svc.RevokeSession(c.Request().Context(), user.ID, id); err != nil {
+			return err
+		}
+		if id == current.ID {
+			clearSessionCookie(c)
+		}
+		slog.Info("session revoked",
+			"event", "auth.session_revoked",
+			"user_id", user.ID,
+			"session_id", id,
+			"ip", c.RealIP(),
+		)
+		return c.NoContent(http.StatusNoContent)
+	}
+}
+
+func handleRevokeOtherSessions(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		user := CurrentUser(c)
+		current := CurrentSession(c)
+		revoked, err := svc.RevokeOtherSessions(c.Request().Context(), user.ID, current.ID)
+		if err != nil {
+			return err
+		}
+		slog.Info("other sessions revoked",
+			"event", "auth.other_sessions_revoked",
+			"user_id", user.ID,
+			"kept_session_id", current.ID,
+			"revoked_count", revoked,
+			"ip", c.RealIP(),
+		)
+		return c.JSON(http.StatusOK, map[string]int64{"revoked": revoked})
+	}
+}
+
+func handleChangePassword(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		var req changePasswordRequest
+		if err := c.Bind(&req); err != nil {
+			return errs.BadRequest("invalid JSON request body")
+		}
+		user := CurrentUser(c)
+		if err := svc.ChangePassword(c.Request().Context(), user.ID, req.CurrentPassword, req.NewPassword); err != nil {
+			return err
+		}
+		clearSessionCookie(c)
+		slog.Info("password changed",
+			"event", "auth.password_changed",
+			"user_id", user.ID,
+			"ip", c.RealIP(),
+		)
+		return c.NoContent(http.StatusNoContent)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -173,6 +174,118 @@ func TestAuthSetupLoginLogoutFlow(t *testing.T) {
 		if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("<title>Lane</title>")) {
 			t.Fatalf("GET %s = %d %s", p, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestAuthSessionsKickAndChangePassword(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	srv := server.New(database, nil, "test-auth-sessions")
+	authSvc := auth.NewService(database)
+	var kickedIDs []int64
+	authSvc.SetSessionKickHook(func(sessionID int64) {
+		kickedIDs = append(kickedIDs, sessionID)
+	})
+	auth.RegisterRoutes(srv.Group("/api/v1"), authSvc)
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-1",
+	}, nil, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d %s", rec.Code, rec.Body.String())
+	}
+	c1 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	// Open two more sessions from other devices.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "password-1",
+	}, nil, nil)
+	c2 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "password-1",
+	}, nil, nil)
+	c3 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	// List sessions from c1 -> should see 3 sessions with exactly 1 current.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/auth/sessions", nil, c1, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /sessions = %d %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Sessions []struct {
+			ID        int64 `json:"id"`
+			IsCurrent bool  `json:"is_current"`
+		} `json:"sessions"`
+	}
+	decodeJSON(t, rec, &listResp)
+	if len(listResp.Sessions) != 3 {
+		t.Fatalf("expected 3 sessions, got %d", len(listResp.Sessions))
+	}
+
+	// Kick one non-current session individually.
+	var otherID int64
+	for _, s := range listResp.Sessions {
+		if !s.IsCurrent {
+			otherID = s.ID
+			break
+		}
+	}
+	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/auth/sessions/%d", otherID), nil, c1, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /sessions/:id = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(kickedIDs) != 1 || kickedIDs[0] != otherID {
+		t.Fatalf("expected kick hook called for %d, got %v", otherID, kickedIDs)
+	}
+
+	// Kick all remaining other sessions from c1.
+	rec = doJSON(srv, http.MethodDelete, "/api/v1/auth/sessions", nil, c1, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /sessions = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(srv, http.MethodGet, "/api/v1/auth/me", nil, c2, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("c2 should be 401 after kick, got %d", rec.Code)
+	}
+	if rec := doJSON(srv, http.MethodGet, "/api/v1/auth/me", nil, c3, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("c3 should be 401 after kick, got %d", rec.Code)
+	}
+	if rec := doJSON(srv, http.MethodGet, "/api/v1/auth/me", nil, c1, nil); rec.Code != http.StatusOK {
+		t.Fatalf("c1 should remain 200, got %d", rec.Code)
+	}
+
+	// Change password rejects wrong current password, then revokes all sessions on success.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/password", map[string]string{
+		"current_password": "wrong",
+		"new_password":     "password-2",
+	}, c1, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("wrong current password = %d, want 400", rec.Code)
+	}
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/password", map[string]string{
+		"current_password": "password-1",
+		"new_password":     "password-2",
+	}, c1, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("change password = %d %s, want 204", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(srv, http.MethodGet, "/api/v1/auth/me", nil, c1, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("c1 should be invalidated after password change, got %d", rec.Code)
+	}
+	if rec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "password-2",
+	}, nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("login with new password = %d, want 200", rec.Code)
 	}
 }
 

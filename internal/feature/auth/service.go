@@ -29,11 +29,27 @@ const (
 const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 type Service struct {
-	db *bun.DB
+	db      *bun.DB
+	onKick  func(sessionID int64)
 }
 
 func NewService(database *bun.DB) *Service {
 	return &Service{db: database}
+}
+
+// SetSessionKickHook registers a callback invoked whenever a session is revoked
+// so live SSE streams tied to that session can be terminated immediately.
+func (s *Service) SetSessionKickHook(fn func(sessionID int64)) {
+	s.onKick = fn
+}
+
+func (s *Service) notifyKick(ids ...int64) {
+	if s.onKick == nil {
+		return
+	}
+	for _, id := range ids {
+		s.onKick(id)
+	}
 }
 
 func (s *Service) Initialized(ctx context.Context) (bool, error) {
@@ -191,13 +207,126 @@ func (s *Service) Logout(ctx context.Context, rawToken string) error {
 	if rawToken == "" {
 		return nil
 	}
-	_, err := s.db.NewDelete().
+	var session db.Session
+	err := s.db.NewSelect().
+		Model(&session).
+		Column("id").
+		Where("token_hash = ?", hashToken(rawToken)).
+		Scan(ctx)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("lookup session for logout: %w", err)
+	}
+	_, err = s.db.NewDelete().
 		Model((*db.Session)(nil)).
 		Where("token_hash = ?", hashToken(rawToken)).
 		Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("delete session: %w", err)
 	}
+	if session.ID != 0 {
+		s.notifyKick(session.ID)
+	}
+	return nil
+}
+
+func (s *Service) ListSessions(ctx context.Context, userID int64) ([]db.Session, error) {
+	var sessions []db.Session
+	err := s.db.NewSelect().
+		Model(&sessions).
+		Where("user_id = ?", userID).
+		Where("expires_at > ?", time.Now().UTC()).
+		OrderExpr("created_at DESC, id DESC").
+		Scan(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	return sessions, nil
+}
+
+func (s *Service) RevokeSession(ctx context.Context, userID, sessionID int64) error {
+	res, err := s.db.NewDelete().
+		Model((*db.Session)(nil)).
+		Where("id = ? AND user_id = ?", sessionID, userID).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
+		return errs.NotFound("session not found")
+	}
+	s.notifyKick(sessionID)
+	return nil
+}
+
+func (s *Service) RevokeOtherSessions(ctx context.Context, userID, keepSessionID int64) (int64, error) {
+	var ids []int64
+	if err := s.db.NewSelect().
+		Model((*db.Session)(nil)).
+		Column("id").
+		Where("user_id = ? AND id <> ?", userID, keepSessionID).
+		Scan(ctx, &ids); err != nil {
+		return 0, fmt.Errorf("list other sessions: %w", err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if _, err := s.db.NewDelete().
+		Model((*db.Session)(nil)).
+		Where("user_id = ? AND id <> ?", userID, keepSessionID).
+		Exec(ctx); err != nil {
+		return 0, fmt.Errorf("delete other sessions: %w", err)
+	}
+	s.notifyKick(ids...)
+	return int64(len(ids)), nil
+}
+
+func (s *Service) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword string) error {
+	if err := validatePassword(newPassword); err != nil {
+		return err
+	}
+	user := new(db.User)
+	if err := s.db.NewSelect().Model(user).Where("id = ?", userID).Scan(ctx); err != nil {
+		return db.WrapErr(err)
+	}
+	ok, err := crypto.VerifyPassword(currentPassword, user.PasswordHash)
+	if err != nil || !ok {
+		return errs.BadRequest("current password is incorrect")
+	}
+	newHash, err := crypto.HashPassword(newPassword)
+	if err != nil {
+		return fmt.Errorf("hash new password: %w", err)
+	}
+
+	var revokedIDs []int64
+	now := time.Now().UTC()
+	err = s.db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.NewUpdate().
+			Model((*db.User)(nil)).
+			Set("password_hash = ?, updated_at = ?", newHash, now).
+			Where("id = ?", userID).
+			Exec(ctx); err != nil {
+			return fmt.Errorf("update password: %w", err)
+		}
+		if err := tx.NewSelect().
+			Model((*db.Session)(nil)).
+			Column("id").
+			Where("user_id = ?", userID).
+			Scan(ctx, &revokedIDs); err != nil {
+			return fmt.Errorf("list sessions to revoke: %w", err)
+		}
+		if _, err := tx.NewDelete().
+			Model((*db.Session)(nil)).
+			Where("user_id = ?", userID).
+			Exec(ctx); err != nil {
+			return fmt.Errorf("clear sessions on password change: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.notifyKick(revokedIDs...)
 	return nil
 }
 
