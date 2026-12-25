@@ -47,7 +47,7 @@ const RAIL_NODES = [
   },
   {
     name: "Target",
-    detail: "Built-in local runtime or outbound WebSocket agent",
+    detail: "Built-in local runtime or outbound HTTP agent",
   },
 ] as const
 

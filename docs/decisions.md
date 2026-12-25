@@ -52,7 +52,7 @@ Go 社区主流 Web 框架本质均为“HTTP 路由 + 中间件微框架”。�
 ## ADR-04：认证与会话管控 —— 选择单人系统 + 标准库结构化 `sessions` 表（在线可视与即时踢人）
 
 ### 1. 会话与认证方案对比
-在**前后端同源单二进制 + 自带 SQLite/PostgreSQL 数据库 + 含 SSE/WebSocket 流式连接**架构下：
+在**前后端同源单二进制 + 自带 SQLite/PostgreSQL 数据库 + 含 SSE / HTTP 长轮询流式连接**架构下：
 
 | 候选方案 | 核心机制 | 权衡评估 | 结论 |
 | :--- | :--- | :--- | :--- |
@@ -93,7 +93,7 @@ PRD 明确系统面向**个人开发者 / 独立运维者单人使用**（唯一
 4. **不在 `golang.org/x/crypto` 之上额外引入 `alexedwards/argon2id` 薄包装，也不预锁企业 SSO（`coreos/go-oidc/v3`）**：`internal/crypto` 直接基于官方 `x/crypto/argon2` + `crypto/subtle.ConstantTimeCompare` 实现；企业 OIDC/SSO 待明确提出需求时再按需接入。
 5. **领域模型与节点接入裁剪 —— `Project + Target + Release` 三元收敛与同二进制本机内建/反向 Agent**：
    - **砍掉“产品线（Product）”、“多环境（`dev/staging/prod`）”矩阵与跨异构双配置槽位**：单人扁平场景下以 **`Project`（项目）** 为唯一核心编排单元（创建时固定 `target_type` 为 `docker_compose` 或 `kubernetes`，仅维护单份 `manifest_yaml`，杜绝跨异构类型回滚冲突与空置字段），允许在项目上切换**同类型**的 **`Target`（部署目标）**，每次部署生成包含 5 个显式步骤的不可变 **`Release`**。
-   - **砍掉服务端直连 SSH / 远端 Kubeconfig 存储与独立 Agent 二进制**：Server 启动自动探测本机 `/var/run/docker.sock` 或 K8s In-Cluster 环境并激活内置 `local` 目标（免重复装 Agent）；跨机场景复用同一个 `lane` 二进制通过 `lane -agent` 主动外连标准 WebSocket（自适应 `ws://` / `wss://`），远端零入站端口。
+   - **砍掉服务端直连 SSH / 远端 Kubeconfig 存储、独立 Agent 二进制与 WebSocket 依赖（`coder/websocket`）**：Server 启动自动探测本机 `/var/run/docker.sock` 或 K8s In-Cluster 环境并激活内置 `local` 目标（免重复装 Agent）；跨机场景复用同一个 `lane` 二进制通过 `lane -agent -token <TOKEN>` 主动外连**纯标准库 HTTP/HTTPS 长轮询**（`POST /api/v1/agent/poll` Hold ~25s 实现 0ms 指令唤醒下发 + `POST /api/v1/agent/events` 批量上报步骤日志并捎带取消信号）。因 V1 无交互式 Web SSH 终端需求，长轮询以 100% 标准 `net/http` 彻底省去第三方 WebSocket 库与 Nginx/Caddy/CDN 的 `Upgrade` 反代断连坑，同时保持远端零入站端口。
 6. **全栈目录组合与命名决策 —— 后端 `5 个零业务依赖底座 + internal/feature/<业务>` 垂直切片 + 前端 `routes/`（薄 URL 地图）+ `features/<业务>`（厚业务实现）同构**：
    - **砍掉顶层 `internal/model`，表结构以 `table_*.go` 并入 `internal/db`**：带 `bun` 标签的结构体收拢进 `internal/db/table_*.go`（`db.Target`、`db.Project`、`db.Release`），既避免顶层 `model` 沦为混放 HTTP DTO 的大杂烩，又破除各垂直业务包跨表查询的循环依赖。错误包命名为 `internal/errs` 以避让内置 `error`。
    - **砍掉 `Repository / DAL` 层**：`*bun.DB` 本身已屏蔽双库方言与结构体扫描，`service.go` 直接持有 `*bun.DB` 查表与开事务（`RunInTx`），消除 `1:1` 透传样板代码。

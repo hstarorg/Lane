@@ -19,9 +19,9 @@
 | **数据库驱动** | `modernc.org/sqlite` + `github.com/jackc/pgx/v5` | 默认支持**纯 Go 免 CGO SQLite（单文件开箱即用）**与**PostgreSQL（`postgres://` URL）**双库 |
 | **数据查询客户端** | `github.com/uptrace/bun` (`sqlitedialect` / `pgdialect`) | 基于标准 `*sql.DB`，SQL-First 零隐式魔法；业务 `Service` 直持 `*bun.DB` 查询，不设冗余 Repository/DAL 层 |
 | **Schema 迁移** | `github.com/pressly/goose/v3` (`NewProvider` API) | **严禁 `AutoMigrate`**；在 `internal/db/migrations/{sqlite,postgres}` 独立维护两套显式 SQL |
-| **认证与在线会话** | 单主人账号 + 标准库 `sessions` 表 | 无多用户/RBAC 包袱；`crypto/rand.Text()` + `SHA-256` 落库（仅 5 列标准会话字段，登出/踢人直接 `DELETE`，访问与安全事件记入 `slog`）；Web 走 `HttpOnly; SameSite=Lax` Cookie（`Secure` 按请求实际 HTTPS 动态判定） |
+| **认证与在线会话** | 单主人账号 + 标准库 `sessions` 表 | 无多用户/RBAC 包袱；`crypto/rand.Text()` + `SHA-256` 落库（标准 6 列会话字段，登出/踢人直接 `DELETE`，访问与安全事件记入 `slog`）；Web 走 `HttpOnly; SameSite=Lax` Cookie（`Secure` 按请求实际 HTTPS 动态判定） |
 | **密码学** | `golang.org/x/crypto` + 标准库 `crypto/cipher` | Argon2id 密码哈希（恒定时间比对）；AES-256-GCM 加密项目的机密环境变量（Secrets） |
-| **实时流与反向隧道** | 标准库 HTTP SSE + `github.com/coder/websocket` | Release 分步实时日志采用 SSE（`http.ResponseController.Flush()`）；远端 `lane -agent` 反向连接采用标准 WebSocket（自适应 `ws://` 与 `wss://`，复用控制台同一端口 `/api/v1/agent/ws`） |
+| **实时流与反向通道** | Go 标准库 `net/http`（SSE + HTTP Long-Polling） | **零第三方 WebSocket 依赖**：Release 分步实时日志采用标准库 SSE（`http.ResponseController.Flush()`）；远端 `lane -agent` 反向连接采用纯标准 HTTP/HTTPS 长轮询心跳与事件回传（`/api/v1/agent/poll` Hold ~25s 零延迟下发指令 + `/api/v1/agent/events` 批量回传步骤日志与捎带取消信号） |
 
 ### 1.2 前端与构建工具链
 
@@ -41,7 +41,7 @@
 flowchart LR
     subgraph PROD["生产态：同二进制双模式 (bin/lane)"]
         BrowserP["主人浏览器"] -->|"/api/v1/* (REST / SSE)\n/* (前端 SPA 页面)"| EchoProd["Lane Server (Go Echo v5 :8080)"]
-        RemoteAgent["远端主机 / K8s 集群\nbin/lane -agent"] -->|"主动反向连接 ws:// 或 wss://\n/api/v1/agent/ws (Bearer Token)"| EchoProd
+        RemoteAgent["远端主机 / K8s 集群\nbin/lane -agent"] -->|"主动外连 HTTP / HTTPS 长轮询\n/api/v1/agent/{poll,events} (Bearer Token)"| EchoProd
         EchoProd -->|"/api/v1/*"| FeatLayer["internal/feature/{auth,target,project,release}"]
         FeatLayer -->|"本机内置目标直调 / 远端隧道转发"| ProviderLayer["internal/provider (compose / k8s / tunnel)"]
         EchoProd -->|"非 /api 路径"| EmbeddedUI["embed.FS (web/dist 原地嵌入)"]
@@ -49,7 +49,7 @@ flowchart LR
 
     subgraph DEV["开发态：热重载联调 (make dev)"]
         BrowserD["浏览器 (:5173)"] -->|"HMR 热更新"| ViteDev["Vite 8 Dev Server (:5173)"]
-        ViteDev -->|"同源 Proxy: /api/* (ws: true)"| EchoDev["Go Echo v5 (:8080)\n(!embed 模式秒级编译)"]
+        ViteDev -->|"同源 Proxy: /api/*"| EchoDev["Go Echo v5 (:8080)\n(!embed 模式秒级编译)"]
     end
 ```
 
@@ -57,7 +57,7 @@ flowchart LR
 1. **原地零拷贝嵌入解耦**：通过 `web/embed_prod.go`（`//go:build embed`，`//go:embed all:dist`）与 `web/embed_dev.go`（`//go:build !embed`，返回 `nil`）分离编译，由 `cmd/lane` 将 `fs.FS` 注入 `internal/server`。日常开发与 `go test ./...` 无需生成 `web/dist` 即可直接通过；生产构建零文件复制、不污染 `internal/` 源码目录。
 2. **本机内置目标与远端 Agent 同构执行**：
    - Server 启动时自动检测宿主机 `/var/run/docker.sock`（激活内置 `local-docker` 目标）与 K8s In-Cluster 环境（激活内置 `local-k8s` 目标），单机/单集群部署无需额外部署 Agent，直接在进程内调用 `internal/provider` 执行器；
-   - 跨机/跨集群场景使用同一二进制 `lane -agent -server <url> -token <token>` 主动外连 `/api/v1/agent/ws`（根据 `http/https` 自动走 `ws/wss`），远端无需开放任何入站端口。
+   - 跨机/跨集群场景使用同一二进制 `lane -agent -token <token>`（自包含编码 `{server_url, secret}`，支持 `-server` 可选覆盖）主动通过标准 HTTP/HTTPS 外连 `/api/v1/agent/poll`（长轮询心跳与指令拉取）与 `/api/v1/agent/events`（步骤日志上报与取消信号同步），免除反向代理 WebSocket `Upgrade` 配置，远端无需开放任何入站端口。
 3. **路由与缓存分级铁律（同时覆盖 `GET` 与 `HEAD`）**：
    - `/api/*`、`/healthz`、`/readyz` 未命中路由时直接返回标准 **JSON 404**，绝不回退为 `index.html`；
    - `/assets/*` 带内容哈希的静态文件命中时返回 `Cache-Control: public, max-age=31536000, immutable`；**未命中时直接返回 404**（禁止回退 `index.html`，防止发版后旧 chunk 被永久错误缓存）；
@@ -114,7 +114,7 @@ flowchart TD
 ### 3.2 各部分职责与核心工程铁律
 
 1. **纯净 HTTP 引擎外壳（`internal/server`）**：
-   - **零业务反向依赖，永远保持精简（仅 `server.go` + `spa.go` 两个实现文件）**。负责创建 Echo v5 实例、注册全局中间件（含 `BodyLimit` 请求体限流）、内置 `DefaultHTTPErrorHandler`、系统探针（`/healthz`、`/readyz`、`/api/v1/info`）、`ReadHeaderTimeout` 慢连接防护（**不设短全局 `WriteTimeout`**，以免掐断长连接 SSE 日志流与 Agent WebSocket 隧道），以及接收 `uiFS fs.FS` 托管 SPA。
+   - **零业务反向依赖，永远保持精简（仅 `server.go` + `spa.go` 两个实现文件）**。负责创建 Echo v5 实例、注册全局中间件（含 `BodyLimit` 请求体限流）、内置 `DefaultHTTPErrorHandler`、系统探针（`/healthz`、`/readyz`、`/api/v1/info`）、`ReadHeaderTimeout` 慢连接防护（**不设短全局 `WriteTimeout`**，以免掐断长连接 SSE 日志流与 Agent HTTP 长轮询连接），以及接收 `uiFS fs.FS` 托管 SPA。
    - **默认安全（Secure-by-Default）装配**：由顶层 `cmd/lane/main.go` 挂载 `auth` 鉴权中间件派生受保护路由组并注册各业务切片，新增业务特性无需修改 `internal/server`。
 2. **垂直业务切片区（`internal/feature/{auth, target, project, release}`）**：
    - **切片间正交独立**：禁止业务切片之间横向互相导入。
@@ -126,7 +126,7 @@ flowchart TD
    - **双库硬约束**：SQLite 数据目录权限收紧为 `0o750`，强制注入池级 `_pragma`（`WAL`、`busy_timeout(5000)`、`foreign_keys(1)`、`synchronous(NORMAL)`）并设置 `SetMaxOpenConns(1)`。
 4. **部署执行驱动与反向隧道底座（`internal/provider/{compose, k8s}` + `tunnel.go`）**：
    - 统一定义标准 5 步发布执行接口（`preflight -> prepare -> pull -> apply -> verify`）：`compose/` 封装 `docker compose -p <project> --remove-orphans` 生命周期，`k8s/` 封装多文档 Manifest Server-Side Apply、`lane.io/project=<project>` 统一打标与孤儿 Prune / Rollout 监测；
-   - `tunnel.go` 基于 `coder/websocket` 封装服务端在线 Agent 连接表（供 `target` 接入/踢断、供 `release` 透明下发步骤并回传日志流）与 `-agent` 客户端自动重连循环。
+   - `tunnel.go` 基于纯标准库 `net/http` 封装服务端在线 Agent 长轮询调度中心（鉴权并释放 DB 连接后在内存 `select` 挂起最多 ~25s，供 `target` 接入/踢断、供 `release` 与 `project` 0ms 唤醒下发任务并接收批量日志流）与 `-agent` 客户端自动退避重连循环。
 5. **基础叶子工具包（`internal/errs`、`internal/crypto`）**：
    - 零业务依赖，分别提供统一业务错误码与密码学纯函数（AES-256-GCM 机密变量加解密、Argon2id 密码哈希），直接平铺不套 `pkg/common` 父目录。
 6. **前端“薄 `routes/` + 厚 `features/`”同构架构**：
@@ -181,7 +181,7 @@ lane/
 │   │
 │   ├── provider/                   # [技术底座 4 - 驱动与隧道] 本机执行器、反向隧道与同项目执行互斥锁
 │   │   ├── provider.go             # Executor 接口（5 步 Release 执行、restart/stop/down 实例管控、项目级内存锁）
-│   │   ├── tunnel.go               # WebSocket Agent 在线连接中心（Server Hub）与 -agent 重连客户端
+│   │   ├── tunnel.go               # HTTP 长轮询 Agent 调度中心（Server Hub）与 -agent 客户端循环
 │   │   ├── compose/                # Docker Compose 整栈驱动 (docker compose -p <project> --remove-orphans)
 │   │   └── k8s/                    # Kubernetes 整栈驱动 (多文档 SSA + lane.io/project 标签与孤儿 Prune)
 │   │
@@ -196,7 +196,7 @@ lane/
 │       │   └── middleware.go       # Echo Session Cookie 认证中间件
 │       ├── target/                 # 部署目标与 Agent 接入切片
 │       │   ├── service.go          # 启动自动注册 local-docker/local-k8s、Agent Token 签发/重置与踢断连接
-│       │   └── handler.go          # REST 路由 + /api/v1/agent/ws 反向连接握手入口
+│       │   └── handler.go          # REST 路由 + /api/v1/agent/{poll,events} 长轮询心跳与事件回传入口
 │       ├── project/                # 项目编排、目标切换与实例启停管控切片
 │       │   ├── service.go          # 项目 CRUD、同类型目标/NS 切换、YAML 与机密加密存储、restart/stop/down 管控
 │       │   └── handler.go          # Echo 路由注册与本包私有 DTO

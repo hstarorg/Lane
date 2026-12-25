@@ -71,7 +71,7 @@ func Start(ctx context.Context, e *echo.Echo, addr string) error {
 		GracefulTimeout: 10 * time.Second,
 		BeforeServeFunc: func(s *http.Server) error {
 			s.ReadHeaderTimeout = 10 * time.Second
-			// Do not set a short global WriteTimeout: it would terminate long-lived SSE/WebSocket streams.
+			// Do not set a short global WriteTimeout: it would terminate long-lived SSE and HTTP long-polling streams.
 			return nil
 		},
 	}

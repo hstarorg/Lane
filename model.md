@@ -184,7 +184,7 @@ erDiagram
 | `id` | `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY` | `int64` | 主键 |
 | `name` | `TEXT NOT NULL` | `string` | 目标唯一名称（如 `local-docker`、`local-k8s`、`hk-vps`） |
 | `target_type` | `TEXT NOT NULL` | `TargetType` | `'docker_compose'` \| `'kubernetes'` |
-| `mode` | `TEXT NOT NULL DEFAULT 'agent'` | `TargetMode` | 连接与执行模式：`'local'`（本机进程内直调）\| `'agent'`（远端 WebSocket 反向连入） |
+| `mode` | `TEXT NOT NULL DEFAULT 'agent'` | `TargetMode` | 连接与执行模式：`'local'`（本机进程内直调）\| `'agent'`（远端 HTTP 长轮询反向连入） |
 | `token_hash` | `TEXT NOT NULL DEFAULT ''` | `string` | 远端 Agent 连接令牌 `SHA-256` 摘要（内置目标为 `''`） |
 | `agent_info` | `JSONB NOT NULL DEFAULT '{}'::jsonb` | `TargetAgentInfo` | 节点上报元信息（`hostname`、`os`、`arch`、`agent_version`、`runtime_version`、`work_dir`） |
 | `last_seen_at` | `TIMESTAMPTZ` | `*time.Time` | 最近一次上线或心跳时间（从未连入为 `NULL`） |
@@ -414,5 +414,5 @@ stateDiagram-v2
 
 ### 5.2 纯内存运行时对象（不落库，保护 SQLite 单写者吞吐）
 
-1. **`AgentConn`（`internal/provider/tunnel.go`）**：按 `targetID` 维护活跃 Agent WebSocket 连接与心跳；`targets.is_online` 实时取自内存连接态（不存库防崩溃脏状态）；重置令牌或软删 Target 时立即调用 `Disconnect(targetID)` 掐断连接。
+1. **`AgentHub`（`internal/provider/tunnel.go`）**：按 `targetID` 维护活跃 Agent 会话（含 `instance_id`、在线租约 TTL）与长轮询等待队列（`POST /api/v1/agent/poll` 鉴权与节流刷新 `last_seen_at` 后**立即释放 DB 连接**，再在纯内存 `select` 中挂起最多 ~25s 等待指令下发；`POST /api/v1/agent/events` 接收步骤状态/日志批次并在响应中捎带 `cancel` 信号）；目标 `waiting / online / offline` 三态实时由内存会话租约与 `last_seen_at` 派生（不存库防崩溃脏状态）；重置令牌或软删 Target 时立即调用 `Disconnect(targetID)` 取消挂起中的长轮询上下文并清除会话。
 2. **`LiveLogStream`（`internal/feature/release/logstream.go`）**：按 `releaseID` 缓存执行中步骤的脱敏日志行并通过 SSE 广播；每个 SSE 订阅绑定 `sessionID`，当会话被踢下线（`DELETE FROM sessions WHERE id = $1`）时同步调用 `KickSession(sessionID)` 即刻掐断活跃日志流。

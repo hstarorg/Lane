@@ -7,9 +7,9 @@
 五大核心设计原则：
 1. **单人系统，零权限包袱**：全系统仅一个主人账号（首次启动 `/setup` 初始化），无多用户管理、无角色（RBAC）与审批流。
 2. **基于数据库的在线会话（多端可视、立即踢人）**：支持多设备登录，所有活跃会话透明落库；随时查看在线设备并**一键立即关闭（踢下线）**，下一请求即刻失效。
-3. **本机自动内建 + 远端反向 Agent（自适应 `ws://` / `wss://`）**：
+3. **本机自动内建 + 远端反向 Agent（纯标准 HTTP/HTTPS 长轮询心跳）**：
    - **本机零重复安装**：Lane Server 部署在 Docker 中（挂载 `docker.sock`）自动内置本机 Compose 部署目标；部署在 K8s 集群中（In-Cluster）自动内置当前 K8s 集群部署目标——**单机/单集群场景开箱即用，无需额外部署 Agent**；
-   - **跨机反向连接**：仅在接入其他外部主机或集群时，使用**同一个 `lane` 二进制/镜像以 Agent 模式（`lane -agent`）**主动通过标准 WebSocket（内网 HTTP 自动走 `ws://`，公网反代 HTTPS 自动走 `wss://`）连回 Server，目标端无需开放任何入站防火墙端口。
+   - **跨机反向连接**：仅在接入其他外部主机或集群时，使用**同一个 `lane` 二进制/镜像以 Agent 模式（`lane -agent -token <TOKEN>`）**主动通过标准 HTTP/HTTPS 长轮询心跳连回 Server（无需额外配置反向代理 WebSocket `Upgrade`，天然穿透各类网关与 CDN），目标端无需开放任何入站防火墙端口。
 4. **以项目（Project）为核心，无“多环境”概念，单编排文件驱动**：
    - 一句话模型：**“把一个项目（`Project`）通过一次发布（`Release` + `Steps`）部署到指定目标（`Target`）”**；
    - 取消 `dev / staging / prod` 多环境矩阵，直接在 **项目（Project）上选择或切换部署目标（Target）**；
@@ -33,7 +33,7 @@
 
 ## 3. 运行拓扑与跨目标对等模型
 
-### 3.1 本机内建 + 远端反向 WebSocket 拓扑
+### 3.1 本机内建 + 远端反向 HTTP 长轮询拓扑
 
 ```mermaid
 flowchart LR
@@ -44,8 +44,8 @@ flowchart LR
     end
     Server --- LocalExec
 
-    RemoteCompose["远端 Docker 主机\nlane -agent (同镜像)"] -->|"主动外连 ws:// 或 wss://\n(/api/v1/agent/ws, 零入站端口)"| Server
-    RemoteK8s["其他 K8s 集群\nlane -agent Pod"] -->|"主动外连 ws:// 或 wss://\n(/api/v1/agent/ws, 零入站端口)"| Server
+    RemoteCompose["远端 Docker 主机\nlane -agent (同镜像)"] -->|"主动外连 HTTP / HTTPS 长轮询\n(/api/v1/agent/*, 零入站端口)"| Server
+    RemoteK8s["其他 K8s 集群\nlane -agent Pod"] -->|"主动外连 HTTP / HTTPS 长轮询\n(/api/v1/agent/*, 零入站端口)"| Server
 ```
 
 ### 3.2 Docker Compose 与 Kubernetes 的 `Project` 1:1 对等设计
@@ -82,11 +82,11 @@ flowchart LR
    - Server 启动时检测 K8s In-Cluster ServiceAccount 环境可达 → 自动注册/激活内置目标 **`local-k8s`（类型 `kubernetes`，`mode = 'local'`，常驻 `Online`）**；
    - 内置目标在执行 Release 时直接走进程内驱动，零网络开销，不可被误删。
 2. **添加外部部署目标（同镜像 `lane -agent` 反向连接）**：
-   - 输入目标名称、选择类型（`docker_compose` 或 `kubernetes`），生成高熵 **Agent Token**（明文仅展示一次，库内仅存 `SHA-256` 哈希）及一键复制安装命令（与 Server 共用同一个 `lane` 二进制/镜像）：
-     - **远端 Docker 主机**：`docker run -d --restart unless-stopped -v /var/run/docker.sock:/var/run/docker.sock -v /var/lib/lane:/var/lib/lane ... lane -agent -server <URL> -token <TOKEN>`；
+   - 输入目标名称、选择类型（`docker_compose` 或 `kubernetes`），生成自包含高熵 **Agent Token**（Base64URL 编码 `{server_url, secret}`，明文仅展示一次，库内仅存 `SHA-256(secret)` 哈希）及一键复制安装命令（与 Server 共用同一个 `lane` 二进制/镜像）：
+     - **远端 Docker 主机**：`docker run -d --restart unless-stopped -v /var/run/docker.sock:/var/run/docker.sock -v /var/lib/lane:/var/lib/lane ... lane -agent -token <TOKEN>`；
      - **远端 K8s 集群**：自包含 `kubectl apply -f - <<'EOF' ... EOF` 清单（单副本 `lane -agent` Deployment + ServiceAccount + RBAC）。
-   - **自适应 `ws://` 与 `wss://`**：`lane -agent` 根据 `-server` 地址（`http://...` 或 `https://...`）自动连接 `ws://.../api/v1/agent/ws` 或 `wss://.../api/v1/agent/ws`（与 Web 控制台同端口），上报主机/集群版本并维持心跳与断线自动重连。
-   - **重置令牌与瞬时断连**：重置目标 Token 或删除目标时，服务端立即掐断该 Agent 当前活跃的 WebSocket 连接。
+   - **纯标准 HTTP/HTTPS 长轮询心跳与事件回传**：`lane -agent` 复用控制台同一 HTTP/HTTPS 端口，通过长轮询心跳（`POST /api/v1/agent/poll`，无任务时服务端挂起最多约 25s、有发布或启停指令时 0ms 立即唤醒返回）与事件流上报（`POST /api/v1/agent/events` 批量推送步骤状态/日志并在响应中捎带 `cancel` 取消信号）完成通信，免除反向代理 `ws/wss` Upgrade 配置困扰，断网自动退避重连。
+   - **重置令牌与即时断连**：重置目标 Token 或删除目标时，服务端立即唤醒并取消该 Agent 当前挂起的长轮询连接，后续请求即刻以 `401` 拒绝。
 
 ---
 
