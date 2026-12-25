@@ -33,7 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { formatLastSeen, generateSecretHex } from "../install"
+import { formatLastSeen } from "../install"
 import type {
   IssuedAgentToken,
   TargetProjectRef,
@@ -52,10 +52,14 @@ interface TargetsViewProps {
   onCreateTarget: (input: {
     name: string
     target_type: TargetType
-  }) => TargetRecord
-  onRenameTarget: (targetId: number, name: string) => void
-  onResetToken: (targetId: number) => void
-  onDeleteTarget: (targetId: number) => void
+    server_url?: string
+  }) => Promise<{ target: TargetRecord; token: string }>
+  onRenameTarget: (targetId: number, name: string) => Promise<TargetRecord>
+  onResetToken: (
+    targetId: number,
+    serverUrl?: string,
+  ) => Promise<{ target: TargetRecord; token: string }>
+  onDeleteTarget: (targetId: number) => Promise<void>
 }
 
 export function TargetsView({
@@ -76,6 +80,8 @@ export function TargetsView({
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
   const sortedTargets = useMemo(
     () =>
@@ -99,22 +105,23 @@ export function TargetsView({
   const localCount = targets.filter((t) => t.mode === "local").length
   const agentCount = targets.length - localCount
 
-  function handleCreate(input: {
+  async function handleCreate(input: {
     name: string
     target_type: TargetType
     server_url: string
   }) {
-    const created = onCreateTarget({
+    setActionError(null)
+    const { target: created, token } = await onCreateTarget({
       name: input.name,
       target_type: input.target_type,
+      server_url: input.server_url,
     })
     setExpandedId(created.id)
     setIssuedToken({
       targetName: created.name,
       targetType: created.target_type,
       reason: "created",
-      secret: generateSecretHex(),
-      initialServerUrl: input.server_url,
+      token,
     })
   }
 
@@ -125,7 +132,7 @@ export function TargetsView({
     setRenameOpen(true)
   }
 
-  function handleConfirmRename(e: FormEvent<HTMLFormElement>) {
+  async function handleConfirmRename(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!actionTarget) return
     setRenameError(null)
@@ -142,9 +149,18 @@ export function TargetsView({
       setRenameError(`Target "${slug}" already exists.`)
       return
     }
-    onRenameTarget(actionTarget.id, slug)
-    setRenameOpen(false)
-    setNotice(`Renamed target to "${slug}".`)
+    setBusy(true)
+    try {
+      await onRenameTarget(actionTarget.id, slug)
+      setRenameOpen(false)
+      setNotice(`Renamed target to "${slug}".`)
+    } catch (err) {
+      setRenameError(
+        err instanceof Error ? err.message : "Failed to rename target.",
+      )
+    } finally {
+      setBusy(false)
+    }
   }
 
   function openResetToken(target: TargetRecord) {
@@ -152,20 +168,33 @@ export function TargetsView({
     setResetConfirmOpen(true)
   }
 
-  function handleConfirmResetToken() {
+  async function handleConfirmResetToken() {
     if (!actionTarget) return
-    onResetToken(actionTarget.id)
-    setResetConfirmOpen(false)
-    setIssuedToken({
-      targetName: actionTarget.name,
-      targetType: actionTarget.target_type,
-      reason: "reset",
-      secret: generateSecretHex(),
-      initialServerUrl: window.location.origin,
-    })
-    setNotice(
-      `Token rotated for ${actionTarget.name}. Previous agent sessions were disconnected.`,
-    )
+    setBusy(true)
+    setActionError(null)
+    try {
+      const { target: updated, token } = await onResetToken(
+        actionTarget.id,
+        window.location.origin,
+      )
+      setResetConfirmOpen(false)
+      setIssuedToken({
+        targetName: updated.name,
+        targetType: updated.target_type,
+        reason: "reset",
+        token,
+      })
+      setNotice(
+        `Token rotated for ${updated.name}. Previous agent sessions were disconnected.`,
+      )
+    } catch (err) {
+      setResetConfirmOpen(false)
+      setActionError(
+        err instanceof Error ? err.message : "Failed to rotate token.",
+      )
+    } finally {
+      setBusy(false)
+    }
   }
 
   function openDelete(target: TargetRecord) {
@@ -173,13 +202,24 @@ export function TargetsView({
     setDeleteConfirmOpen(true)
   }
 
-  function handleConfirmDelete() {
+  async function handleConfirmDelete() {
     if (!actionTarget) return
     const deletedName = actionTarget.name
-    onDeleteTarget(actionTarget.id)
-    setDeleteConfirmOpen(false)
-    if (expandedId === actionTarget.id) setExpandedId(null)
-    setNotice(`Deleted target "${deletedName}".`)
+    setBusy(true)
+    setActionError(null)
+    try {
+      await onDeleteTarget(actionTarget.id)
+      setDeleteConfirmOpen(false)
+      if (expandedId === actionTarget.id) setExpandedId(null)
+      setNotice(`Deleted target "${deletedName}".`)
+    } catch (err) {
+      setDeleteConfirmOpen(false)
+      setActionError(
+        err instanceof Error ? err.message : "Failed to delete target.",
+      )
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -208,6 +248,22 @@ export function TargetsView({
           </Button>
         </div>
 
+        {actionError ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-sm text-destructive"
+          >
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
+
         {notice ? (
           <div
             role="status"
@@ -227,6 +283,17 @@ export function TargetsView({
           </div>
         ) : null}
 
+        {sortedTargets.length === 0 ? (
+          <div className="border-y border-border py-12 text-center">
+            <p className="text-sm font-medium text-foreground">
+              No targets configured yet
+            </p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Start Lane with Docker socket or in Kubernetes for built-in local
+              targets, or add a remote HTTP agent target now.
+            </p>
+          </div>
+        ) : (
         <ul className="divide-y divide-border border-y border-border">
           {sortedTargets.map((target) => {
             const expanded = expandedId === target.id
@@ -434,6 +501,7 @@ export function TargetsView({
             )
           })}
         </ul>
+        )}
       </div>
 
       <CreateTargetDialog
@@ -444,7 +512,7 @@ export function TargetsView({
       />
 
       <TokenDialog
-        key={issuedToken?.secret ?? "closed"}
+        key={issuedToken?.token ?? "closed"}
         issued={issuedToken}
         onClose={() => setIssuedToken(null)}
       />
@@ -484,7 +552,9 @@ export function TargetsView({
               >
                 Cancel
               </Button>
-              <Button type="submit">Save name</Button>
+              <Button type="submit" disabled={busy}>
+                {busy ? "Saving..." : "Save name"}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
@@ -514,9 +584,10 @@ export function TargetsView({
             <Button
               type="button"
               variant="destructive"
+              disabled={busy}
               onClick={handleConfirmResetToken}
             >
-              Reset token
+              {busy ? "Resetting..." : "Reset token"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -543,9 +614,10 @@ export function TargetsView({
             <Button
               type="button"
               variant="destructive"
+              disabled={busy}
               onClick={handleConfirmDelete}
             >
-              Delete target
+              {busy ? "Deleting..." : "Delete target"}
             </Button>
           </DialogFooter>
         </DialogContent>

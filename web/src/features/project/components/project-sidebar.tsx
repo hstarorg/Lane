@@ -70,7 +70,7 @@ export function ProjectSidebar({
               : "No matching projects."}
           </div>
         ) : (
-          <ul className="space-y-0.5">
+          <ul className="space-y-1.5">
             {filtered.map((project) => {
               const target = getTargetById(project.target_id)
               const activeRelease = getCurrentRelease(project)

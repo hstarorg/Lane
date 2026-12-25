@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router"
 import {
   ArrowLeft,
@@ -64,13 +64,19 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const navigate = useNavigate()
   const {
     targets,
+    loadProjectReleases,
     getProjectReleases,
     getCurrentRelease,
     updateProjectConfig,
     triggerRelease,
+    cancelRelease,
     runRuntimeAction,
     deleteProject,
   } = useProjectStore()
+
+  useEffect(() => {
+    void loadProjectReleases(project.name)
+  }, [loadProjectReleases, project.name])
 
   const compatibleTargets = useMemo(
     () => targets.filter((t) => t.target_type === project.target_type),
@@ -85,6 +91,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     envRecordToRows(project.env_vars),
   )
   const [secretKeys, setSecretKeys] = useState<string[]>(project.secret_keys)
+  const [pendingSecretsSet, setPendingSecretsSet] = useState<
+    Record<string, string>
+  >({})
+  const [pendingSecretsRemove, setPendingSecretsRemove] = useState<string[]>([])
   const [targetId, setTargetId] = useState<number>(project.target_id)
   const [namespace, setNamespace] = useState<string>(project.k8s_namespace)
 
@@ -92,6 +102,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [description, setDescription] = useState(project.description)
 
   const [notice, setNotice] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const [releaseOpen, setReleaseOpen] = useState(false)
   const [downConfirmOpen, setDownConfirmOpen] = useState(false)
   const [selectedReleaseId, setSelectedReleaseId] = useState<number | undefined>(
@@ -111,11 +123,18 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     }
     const nextEnv = rowsToEnvRecord(envRows)
     if (JSON.stringify(nextEnv) !== JSON.stringify(project.env_vars)) return true
-    if (JSON.stringify(secretKeys) !== JSON.stringify(project.secret_keys)) {
-      return true
-    }
+    if (Object.keys(pendingSecretsSet).length > 0) return true
+    if (pendingSecretsRemove.length > 0) return true
     return false
-  }, [manifest, targetId, namespace, envRows, secretKeys, project])
+  }, [
+    manifest,
+    targetId,
+    namespace,
+    envRows,
+    pendingSecretsSet,
+    pendingSecretsRemove,
+    project,
+  ])
 
   const deliveryChanged =
     currentRelease !== undefined &&
@@ -126,8 +145,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
   const nextSeq = (releases[0]?.seq ?? 0) + 1
 
-  function saveConfiguration() {
-    updateProjectConfig(project.id, {
+  async function persistConfiguration() {
+    await updateProjectConfig(project.name, {
       manifest_yaml: manifest,
       target_id: targetId,
       k8s_namespace:
@@ -135,9 +154,30 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           ? namespace.trim() || "default"
           : "default",
       env_vars: rowsToEnvRecord(envRows),
-      secret_keys: secretKeys,
+      secrets_set:
+        Object.keys(pendingSecretsSet).length > 0
+          ? pendingSecretsSet
+          : undefined,
+      secrets_remove:
+        pendingSecretsRemove.length > 0 ? pendingSecretsRemove : undefined,
     })
-    setNotice("Configuration saved.")
+    setPendingSecretsSet({})
+    setPendingSecretsRemove([])
+  }
+
+  async function saveConfiguration() {
+    setBusy(true)
+    setActionError(null)
+    try {
+      await persistConfiguration()
+      setNotice("Configuration saved.")
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to save configuration.",
+      )
+    } finally {
+      setBusy(false)
+    }
   }
 
   function discardConfiguration() {
@@ -146,44 +186,85 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setNamespace(project.k8s_namespace)
     setEnvRows(envRecordToRows(project.env_vars))
     setSecretKeys(project.secret_keys)
+    setPendingSecretsSet({})
+    setPendingSecretsRemove([])
   }
 
-  function handleAddSecret(key: string) {
+  function handleAddSecret(key: string, value: string) {
     setSecretKeys((prev) => (prev.includes(key) ? prev : [...prev, key]))
+    setPendingSecretsSet((prev) => ({ ...prev, [key]: value }))
+    setPendingSecretsRemove((prev) => prev.filter((k) => k !== key))
   }
 
   function handleRemoveSecret(key: string) {
     setSecretKeys((prev) => prev.filter((k) => k !== key))
-  }
-
-  function handleConfirmRelease(input: { version: string; note: string }) {
-    if (configDirty) {
-      updateProjectConfig(project.id, {
-        manifest_yaml: manifest,
-        target_id: targetId,
-        k8s_namespace:
-          project.target_type === "kubernetes"
-            ? namespace.trim() || "default"
-            : "default",
-        env_vars: rowsToEnvRecord(envRows),
-        secret_keys: secretKeys,
-      })
+    setPendingSecretsSet((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+    if (project.secret_keys.includes(key)) {
+      setPendingSecretsRemove((prev) =>
+        prev.includes(key) ? prev : [...prev, key],
+      )
     }
-    const created = triggerRelease(project.id, input)
-    setSelectedReleaseId(created.id)
-    setTab("releases")
-    setNotice(`Release #${created.seq} (${created.version}) succeeded.`)
   }
 
-  function handleRuntimeAction(action: "restart" | "stop" | "down") {
-    runRuntimeAction(project.id, action)
-    if (action === "restart") {
-      setNotice("Restarted running workloads in place.")
-    } else if (action === "stop") {
-      setNotice("Stopped workloads. Release history and volumes preserved.")
-    } else {
+  async function handleConfirmRelease(input: {
+    version: string
+    note: string
+  }) {
+    setBusy(true)
+    setActionError(null)
+    try {
+      if (configDirty) {
+        await persistConfiguration()
+      }
+      const created = await triggerRelease(project.name, input)
+      setSelectedReleaseId(created.id)
+      setTab("releases")
+      setNotice(`Release #${created.seq} (${created.version}) started.`)
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to start release.",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleRuntimeAction(action: "restart" | "stop" | "down") {
+    setBusy(true)
+    setActionError(null)
+    try {
+      await runRuntimeAction(project.name, action)
+      if (action === "restart") {
+        setNotice("Restarted running workloads in place.")
+      } else if (action === "stop") {
+        setNotice("Stopped workloads. Release history and volumes preserved.")
+      } else {
+        setDownConfirmOpen(false)
+        setNotice("Released runtime resources. Project is now inactive.")
+      }
+    } catch (err) {
       setDownConfirmOpen(false)
-      setNotice("Released runtime resources. Project is now inactive.")
+      setActionError(
+        err instanceof Error ? err.message : `Failed to ${action} project.`,
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleCancelRelease(releaseId: number) {
+    setActionError(null)
+    try {
+      await cancelRelease(releaseId)
+      setNotice("Cancellation requested.")
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to cancel release.",
+      )
     }
   }
 
@@ -194,18 +275,37 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setNotice(`Loaded manifest from release #${release.seq} into the editor.`)
   }
 
-  function handleSaveDetails(e: FormEvent<HTMLFormElement>) {
+  async function handleSaveDetails(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    updateProjectConfig(project.id, {
-      display_name: displayName.trim() || project.name,
-      description: description.trim(),
-    })
-    setNotice("Project details updated.")
+    setBusy(true)
+    setActionError(null)
+    try {
+      await updateProjectConfig(project.name, {
+        display_name: displayName.trim() || project.name,
+        description: description.trim(),
+      })
+      setNotice("Project details updated.")
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to update project details.",
+      )
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function handleDeleteProject() {
-    deleteProject(project.id)
-    await navigate("/projects", { replace: true })
+    setBusy(true)
+    setActionError(null)
+    try {
+      await deleteProject(project.name)
+      await navigate("/projects", { replace: true })
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to delete project.",
+      )
+      setBusy(false)
+    }
   }
 
   const releaseLabel =
@@ -330,6 +430,22 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           })}
         </div>
       </div>
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-destructive/25 bg-destructive/10 px-6 py-2 text-sm text-destructive"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       {notice ? (
         <div
@@ -457,10 +573,11 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   <Button
                     type="button"
                     size="sm"
+                    disabled={busy}
                     onClick={saveConfiguration}
                   >
                     <Save className="size-3.5" />
-                    Save changes
+                    {busy ? "Saving..." : "Save changes"}
                   </Button>
                 </div>
               </div>
@@ -475,6 +592,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             targetType={project.target_type}
             initialSelectedId={selectedReleaseId}
             onLoadSnapshot={handleLoadSnapshot}
+            onCancelRelease={handleCancelRelease}
           />
         ) : null}
 

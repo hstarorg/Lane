@@ -1,9 +1,28 @@
 import type { TargetType } from "./types"
 
-export function generateSecretHex(bytes = 24): string {
-  const buf = new Uint8Array(bytes)
-  crypto.getRandomValues(buf)
-  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("")
+export function decodeAgentToken(token: string): {
+  serverUrl: string
+  secret: string
+} | null {
+  try {
+    const padded = token
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .padEnd(Math.ceil(token.length / 4) * 4, "=")
+    const binary = atob(padded)
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
+      server_url?: string
+      secret?: string
+    }
+    if (!parsed.secret) return null
+    return {
+      serverUrl: parsed.server_url ?? "",
+      secret: parsed.secret,
+    }
+  } catch {
+    return null
+  }
 }
 
 export function encodeAgentToken(serverUrl: string, secret: string): string {

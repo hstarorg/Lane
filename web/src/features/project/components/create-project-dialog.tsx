@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import { useNavigate } from "react-router"
+import { Link, useNavigate } from "react-router"
 import { Boxes, Container } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -36,24 +36,23 @@ export function CreateProjectDialog({
   const [displayName, setDisplayName] = useState("")
   const [description, setDescription] = useState("")
   const [targetType, setTargetType] = useState<TargetType>("docker_compose")
-  const [targetId, setTargetId] = useState<number>(() => {
-    const first = targets.find((t) => t.target_type === "docker_compose")
-    return first?.id ?? 1
-  })
+  const [targetId, setTargetId] = useState<number>(0)
   const [namespace, setNamespace] = useState("default")
   const [useStarter, setUseStarter] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
 
   const compatibleTargets = targets.filter((t) => t.target_type === targetType)
+  const effectiveTargetId = compatibleTargets.some((t) => t.id === targetId)
+    ? targetId
+    : ((compatibleTargets.find((t) => t.mode === "local") ?? compatibleTargets[0])?.id ?? 0)
 
   function handleTargetTypeChange(nextType: TargetType) {
     setTargetType(nextType)
     const preferred =
       targets.find((t) => t.target_type === nextType && t.mode === "local") ??
       targets.find((t) => t.target_type === nextType)
-    if (preferred) {
-      setTargetId(preferred.id)
-    }
+    setTargetId(preferred?.id ?? 0)
   }
 
   function resetForm() {
@@ -62,7 +61,7 @@ export function CreateProjectDialog({
     setDescription("")
     setTargetType("docker_compose")
     const defaultTarget = targets.find((t) => t.target_type === "docker_compose")
-    setTargetId(defaultTarget?.id ?? 1)
+    setTargetId(defaultTarget?.id ?? 0)
     setNamespace("default")
     setUseStarter(true)
     setError(null)
@@ -87,20 +86,33 @@ export function CreateProjectDialog({
       setError(`Project "${slug}" already exists.`)
       return
     }
+    if (effectiveTargetId <= 0) {
+      setError("Add a matching delivery target first before creating this project.")
+      return
+    }
 
-    const created = createProject({
-      name: slug,
-      display_name: displayName,
-      description,
-      target_type: targetType,
-      target_id: targetId,
-      k8s_namespace: namespace,
-      use_starter_template: useStarter,
-    })
+    setSubmitting(true)
+    try {
+      const created = await createProject({
+        name: slug,
+        display_name: displayName,
+        description,
+        target_type: targetType,
+        target_id: effectiveTargetId,
+        k8s_namespace: namespace,
+        use_starter_template: useStarter,
+      })
 
-    resetForm()
-    onOpenChange(false)
-    await navigate(`/projects/${created.name}`)
+      resetForm()
+      onOpenChange(false)
+      await navigate(`/projects/${created.name}`)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to create project.",
+      )
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -220,13 +232,27 @@ export function CreateProjectDialog({
           >
             <div className="space-y-1.5">
               <Label htmlFor="project-target">Delivery target</Label>
-              <TargetSelect
-                id="project-target"
-                targets={compatibleTargets}
-                value={targetId}
-                onChange={setTargetId}
-                className="h-9 w-full"
-              />
+              {compatibleTargets.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+                  No matching target available yet.{" "}
+                  <Link
+                    to="/targets"
+                    onClick={() => onOpenChange(false)}
+                    className="font-medium text-foreground underline underline-offset-2"
+                  >
+                    Add a target
+                  </Link>{" "}
+                  first.
+                </p>
+              ) : (
+                <TargetSelect
+                  id="project-target"
+                  targets={compatibleTargets}
+                  value={effectiveTargetId}
+                  onChange={setTargetId}
+                  className="h-9 w-full"
+                />
+              )}
             </div>
 
             {targetType === "kubernetes" ? (
@@ -279,7 +305,12 @@ export function CreateProjectDialog({
             >
               Cancel
             </Button>
-            <Button type="submit">Create project</Button>
+            <Button
+              type="submit"
+              disabled={submitting || compatibleTargets.length === 0}
+            >
+              {submitting ? "Creating..." : "Create project"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

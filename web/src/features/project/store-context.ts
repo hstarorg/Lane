@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react"
+import type { UpdateProjectPayload } from "./api"
 import type { Project, Release, TargetSummary, TargetType } from "./types"
 
 export interface CreateProjectInput {
@@ -14,45 +15,45 @@ export interface CreateProjectInput {
 export interface CreateTargetInput {
   name: string
   target_type: TargetType
+  server_url?: string
 }
 
 export interface ProjectStoreValue {
   projects: Project[]
   targets: TargetSummary[]
   releases: Release[]
+  loading: boolean
+  error: string | null
+  refresh: () => Promise<void>
+  loadProjectReleases: (projectName: string) => Promise<void>
   getProjectByName: (name: string) => Project | undefined
   getTargetById: (id: number) => TargetSummary | undefined
   getProjectReleases: (projectId: number) => Release[]
   getCurrentRelease: (project: Project) => Release | undefined
-  createProject: (input: CreateProjectInput) => Project
+  createProject: (input: CreateProjectInput) => Promise<Project>
   updateProjectConfig: (
-    projectId: number,
-    patch: Partial<
-      Pick<
-        Project,
-        | "display_name"
-        | "description"
-        | "target_id"
-        | "k8s_namespace"
-        | "manifest_yaml"
-        | "env_vars"
-        | "secret_keys"
-      >
-    >,
-  ) => void
+    projectName: string,
+    patch: UpdateProjectPayload,
+  ) => Promise<Project>
   triggerRelease: (
-    projectId: number,
+    projectName: string,
     input: { version: string; note: string },
-  ) => Release
+  ) => Promise<Release>
+  cancelRelease: (releaseId: number) => Promise<void>
   runRuntimeAction: (
-    projectId: number,
+    projectName: string,
     action: "restart" | "stop" | "down",
-  ) => void
-  deleteProject: (projectId: number) => void
-  createTarget: (input: CreateTargetInput) => TargetSummary
-  renameTarget: (targetId: number, name: string) => void
-  resetTargetToken: (targetId: number) => void
-  deleteTarget: (targetId: number) => void
+  ) => Promise<Project>
+  deleteProject: (projectName: string) => Promise<void>
+  createTarget: (
+    input: CreateTargetInput,
+  ) => Promise<{ target: TargetSummary; token: string }>
+  renameTarget: (targetId: number, name: string) => Promise<TargetSummary>
+  resetTargetToken: (
+    targetId: number,
+    serverUrl?: string,
+  ) => Promise<{ target: TargetSummary; token: string }>
+  deleteTarget: (targetId: number) => Promise<void>
 }
 
 export const ProjectStoreContext = createContext<ProjectStoreValue | null>(null)

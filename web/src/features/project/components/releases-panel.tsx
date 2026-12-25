@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react"
-import { Check, Copy, RotateCcw, Terminal } from "lucide-react"
+import { Ban, Check, Copy, RotateCcw, Terminal } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { formatDuration, formatRelativeTime } from "../format"
@@ -12,6 +12,7 @@ interface ReleasesPanelProps {
   targetType: TargetType
   initialSelectedId?: number
   onLoadSnapshot: (release: Release) => void
+  onCancelRelease?: (releaseId: number) => void
 }
 
 export function ReleasesPanel({
@@ -20,6 +21,7 @@ export function ReleasesPanel({
   targetType,
   initialSelectedId,
   onLoadSnapshot,
+  onCancelRelease,
 }: ReleasesPanelProps) {
   const [selectedId, setSelectedId] = useState<number | null>(
     () => initialSelectedId ?? releases[0]?.id ?? null,
@@ -165,15 +167,30 @@ export function ReleasesPanel({
               ) : null}
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onLoadSnapshot(activeRelease)}
-            >
-              <RotateCcw className="size-3.5" />
-              Load YAML into editor
-            </Button>
+            <div className="flex items-center gap-2">
+              {onCancelRelease &&
+              (activeRelease.status === "pending" ||
+                activeRelease.status === "running") ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => onCancelRelease(activeRelease.id)}
+                >
+                  <Ban className="size-3.5" />
+                  Cancel
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onLoadSnapshot(activeRelease)}
+              >
+                <RotateCcw className="size-3.5" />
+                Load YAML into editor
+              </Button>
+            </div>
           </div>
 
           <div className="grid min-h-0 flex-1 xl:grid-cols-[250px_minmax(0,1fr)] xl:divide-x xl:divide-border">

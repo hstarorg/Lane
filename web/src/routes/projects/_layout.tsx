@@ -14,7 +14,7 @@ export function ProjectsLayoutRoute() {
       <ProjectSidebar
         onCreateClick={() => setCreateOpen(true)}
         className={cn(
-          "w-full lg:w-72 xl:w-80",
+          "w-full lg:w-60 xl:w-64",
           hasSelectedProject ? "hidden lg:flex" : "flex",
         )}
       />

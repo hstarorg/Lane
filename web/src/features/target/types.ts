@@ -37,6 +37,5 @@ export interface IssuedAgentToken {
   targetName: string
   targetType: TargetType
   reason: "created" | "reset"
-  secret: string
-  initialServerUrl: string
+  token: string
 }

@@ -11,7 +11,11 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { buildInstallCommand, encodeAgentToken } from "../install"
+import {
+  buildInstallCommand,
+  decodeAgentToken,
+  encodeAgentToken,
+} from "../install"
 import type { IssuedAgentToken } from "../types"
 
 interface TokenDialogProps {
@@ -20,8 +24,12 @@ interface TokenDialogProps {
 }
 
 export function TokenDialog({ issued, onClose }: TokenDialogProps) {
+  const decoded = useMemo(
+    () => (issued ? decodeAgentToken(issued.token) : null),
+    [issued],
+  )
   const [serverUrl, setServerUrl] = useState(
-    () => issued?.initialServerUrl ?? window.location.origin,
+    () => decoded?.serverUrl || window.location.origin,
   )
   const [copiedField, setCopiedField] = useState<"token" | "command" | null>(
     null,
@@ -29,8 +37,9 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
 
   const token = useMemo(() => {
     if (!issued) return ""
-    return encodeAgentToken(serverUrl || window.location.origin, issued.secret)
-  }, [issued, serverUrl])
+    if (!decoded) return issued.token
+    return encodeAgentToken(serverUrl || window.location.origin, decoded.secret)
+  }, [issued, decoded, serverUrl])
 
   const command = useMemo(() => {
     if (!issued) return ""

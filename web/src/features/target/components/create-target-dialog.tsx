@@ -24,7 +24,7 @@ interface CreateTargetDialogProps {
     name: string
     target_type: TargetType
     server_url: string
-  }) => void
+  }) => Promise<void>
 }
 
 export function CreateTargetDialog({
@@ -37,8 +37,9 @@ export function CreateTargetDialog({
   const [targetType, setTargetType] = useState<TargetType>("docker_compose")
   const [serverUrl, setServerUrl] = useState(() => window.location.origin)
   const [error, setError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setError(null)
 
@@ -56,14 +57,23 @@ export function CreateTargetDialog({
       return
     }
 
-    onCreate({
-      name: slug,
-      target_type: targetType,
-      server_url: serverUrl.trim() || window.location.origin,
-    })
-    setName("")
-    setTargetType("docker_compose")
-    onOpenChange(false)
+    setSubmitting(true)
+    try {
+      await onCreate({
+        name: slug,
+        target_type: targetType,
+        server_url: serverUrl.trim() || window.location.origin,
+      })
+      setName("")
+      setTargetType("docker_compose")
+      onOpenChange(false)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to register target.",
+      )
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -175,7 +185,9 @@ export function CreateTargetDialog({
             >
               Cancel
             </Button>
-            <Button type="submit">Create & generate token</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? "Creating..." : "Create & generate token"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>
