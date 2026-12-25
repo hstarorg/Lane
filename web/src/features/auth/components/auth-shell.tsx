@@ -24,14 +24,20 @@ export function LaneMark({ className = "size-6" }: { className?: string }) {
         className="fill-foreground"
       />
       <path
-        d="M8.5 6.5V17.5M15.5 6.5V11.25C15.5 12.63 14.38 13.75 13 13.75H8.5"
+        d="M7 6.5V15C7 16.38 8.12 17.5 9.5 17.5H17"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="2.2"
         strokeLinecap="round"
         strokeLinejoin="round"
         className="text-background"
       />
-      <circle cx="15.5" cy="17" r="1.5" fill="#14B8A6" />
+      <path
+        d="M11.75 6.5V11.25C11.75 12.08 12.42 12.75 13.25 12.75H17"
+        stroke="#14B8A6"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   )
 }
