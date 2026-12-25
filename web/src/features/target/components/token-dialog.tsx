@@ -62,7 +62,7 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-200">
             <ShieldAlert className="mt-0.5 size-4 shrink-0" />
             <span>
@@ -110,12 +110,12 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
                 )}
               </Button>
             </div>
-            <div className="overflow-x-auto rounded-lg border border-border bg-muted/40 px-3 py-2 font-mono text-xs break-all text-foreground">
+            <div className="max-w-full rounded-lg border border-border bg-muted/40 px-3 py-2 font-mono text-xs break-all text-foreground">
               {token}
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-border bg-zinc-950 text-zinc-100">
+          <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-zinc-950 text-zinc-100">
             <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-2">
               <div className="flex items-center gap-2 text-sm text-zinc-300">
                 <Terminal className="size-4 text-zinc-500" />
