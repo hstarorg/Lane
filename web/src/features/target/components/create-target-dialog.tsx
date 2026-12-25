@@ -93,7 +93,7 @@ export function CreateTargetDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
               autoFocus
-              className="h-9 font-mono text-xs"
+              className="h-9 font-mono text-sm"
             />
           </div>
 
@@ -133,7 +133,7 @@ export function CreateTargetDialog({
                     <Icon className="mt-0.5 size-4 shrink-0 text-foreground" />
                     <div>
                       <div className="text-sm font-medium">{option.title}</div>
-                      <div className="font-mono text-[11px] text-muted-foreground">
+                      <div className="font-mono text-xs text-muted-foreground">
                         {option.hint}
                       </div>
                     </div>
@@ -150,7 +150,7 @@ export function CreateTargetDialog({
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="http://192.168.31.252:8080"
-              className="h-9 font-mono text-xs"
+              className="h-9 font-mono text-sm"
             />
             <p className="text-xs text-muted-foreground">
               Embedded into the self-contained token so the agent knows where to

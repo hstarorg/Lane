@@ -73,8 +73,8 @@ export function ReleaseDialog({
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="rounded-lg border border-border bg-muted/35 p-3 text-xs">
-            <dl className="grid grid-cols-2 gap-y-1.5">
+          <div className="rounded-lg border border-border bg-muted/35 p-3.5 text-sm">
+            <dl className="grid grid-cols-2 gap-y-2">
               <dt className="text-muted-foreground">Target</dt>
               <dd className="font-mono text-foreground">
                 {target?.name ?? `target-${project.target_id}`}
@@ -88,14 +88,14 @@ export function ReleaseDialog({
                 </>
               ) : null}
               <dt className="text-muted-foreground">Pipeline</dt>
-              <dd className="text-foreground">
+              <dd className="text-xs text-foreground">
                 {PIPELINE_STEPS.join(" → ")}
               </dd>
             </dl>
           </div>
 
           {hasUnsavedChanges ? (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
               Your unsaved manifest or environment edits will be saved before
               creating this release.
             </div>
@@ -113,7 +113,7 @@ export function ReleaseDialog({
               placeholder={`r${nextSeq}`}
               value={version}
               onChange={(e) => setVersion(e.target.value)}
-              className="h-9 font-mono text-xs"
+              className="h-9 font-mono text-sm"
               autoFocus
             />
             <p className="text-xs text-muted-foreground">

@@ -32,12 +32,12 @@ export function AppLayout() {
   return (
     <ProjectStoreProvider>
       <div className="flex h-svh w-full flex-col overflow-hidden bg-background text-foreground">
-        <header className="h-12 shrink-0 border-b border-border bg-background">
-          <div className="flex h-full w-full items-center justify-between gap-4 px-4">
-            <div className="flex items-center gap-5">
+        <header className="h-14 shrink-0 border-b border-border bg-background">
+          <div className="flex h-full w-full items-center justify-between gap-4 px-5">
+            <div className="flex items-center gap-6">
               <NavLink
                 to="/projects"
-                className="flex items-center gap-2 text-sm font-semibold tracking-tight"
+                className="flex items-center gap-2.5 text-base font-semibold tracking-tight"
               >
                 <LaneMark className="size-6" />
                 <span>Lane</span>
@@ -52,14 +52,14 @@ export function AppLayout() {
                       to={item.to}
                       className={({ isActive }) =>
                         cn(
-                          "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium transition-colors",
+                          "inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
                           isActive
                             ? "bg-muted text-foreground"
                             : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
                         )
                       }
                     >
-                      <Icon className="size-3.5" />
+                      <Icon className="size-4" />
                       <span>{item.label}</span>
                     </NavLink>
                   )
@@ -67,13 +67,13 @@ export function AppLayout() {
               </nav>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3.5">
               {info?.version ? (
                 <span className="hidden font-mono text-xs text-muted-foreground md:inline">
                   {info.version}
                 </span>
               ) : null}
-              <span className="hidden text-xs font-medium text-muted-foreground sm:inline">
+              <span className="hidden text-sm font-medium text-muted-foreground sm:inline">
                 {user.username}
               </span>
               <Button

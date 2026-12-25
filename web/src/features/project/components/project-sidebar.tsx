@@ -63,13 +63,13 @@ export function ProjectSidebar({
         </Button>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
             placeholder="Search projects..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="h-8 bg-background pl-8 text-xs"
+            className="h-9 bg-background pl-8 text-sm"
           />
         </div>
 
@@ -88,7 +88,7 @@ export function ProjectSidebar({
                 aria-selected={active}
                 onClick={() => setStateFilter(item.value)}
                 className={cn(
-                  "rounded-md py-1 text-[11px] font-medium transition-colors",
+                  "rounded-md py-1 text-xs font-medium transition-colors",
                   active
                     ? "bg-muted text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -103,7 +103,7 @@ export function ProjectSidebar({
 
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {filtered.length === 0 ? (
-          <div className="px-3 py-10 text-center text-xs text-muted-foreground">
+          <div className="px-3 py-10 text-center text-sm text-muted-foreground">
             {projects.length === 0
               ? "No projects yet."
               : "No matching projects."}
@@ -158,9 +158,9 @@ export function ProjectSidebar({
                       ) : null}
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pl-4 text-[11px] text-muted-foreground">
-                      <span className="flex min-w-0 items-center gap-1 font-mono">
-                        <RuntimeIcon className="size-3 shrink-0" />
+                    <div className="flex items-center justify-between gap-2 pl-4 text-xs text-muted-foreground">
+                      <span className="flex min-w-0 items-center gap-1.5 font-mono">
+                        <RuntimeIcon className="size-3.5 shrink-0" />
                         <span className="truncate">
                           {target?.name ?? `target-${project.target_id}`}
                           {project.target_type === "kubernetes"

@@ -181,13 +181,13 @@ export function TargetsView({
           </Button>
 
           <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               type="search"
               placeholder="Search targets..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="h-8 bg-background pl-8 text-xs"
+              className="h-9 bg-background pl-8 text-sm"
             />
           </div>
 
@@ -206,7 +206,7 @@ export function TargetsView({
                   aria-selected={active}
                   onClick={() => setStatusFilter(item.value)}
                   className={cn(
-                    "rounded-md py-1 text-[11px] font-medium transition-colors",
+                    "rounded-md py-1 text-xs font-medium transition-colors",
                     active
                       ? "bg-muted text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -221,7 +221,7 @@ export function TargetsView({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {sortedTargets.length === 0 ? (
-            <div className="px-3 py-10 text-center text-xs text-muted-foreground">
+            <div className="px-3 py-10 text-center text-sm text-muted-foreground">
               No matching targets.
             </div>
           ) : (
@@ -259,18 +259,18 @@ export function TargetsView({
                               dotClass,
                             )}
                           />
-                          <span className="truncate font-mono text-xs font-medium">
+                          <span className="truncate font-mono text-sm font-medium">
                             {target.name}
                           </span>
                         </div>
-                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                           {target.mode}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 pl-4 text-[11px] text-muted-foreground">
-                        <span className="flex min-w-0 items-center gap-1">
-                          <RuntimeIcon className="size-3 shrink-0" />
+                      <div className="flex items-center justify-between gap-2 pl-4 text-xs text-muted-foreground">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <RuntimeIcon className="size-3.5 shrink-0" />
                           <span className="truncate">
                             {target.target_type === "docker_compose"
                               ? "Docker Compose"
@@ -443,17 +443,17 @@ function TargetsOverviewPane({
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       <div className="flex shrink-0 items-center justify-between border-b border-border px-6 py-4">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">
+          <h1 className="text-xl font-semibold tracking-tight">
             Targets overview
           </h1>
-          <p className="text-xs text-muted-foreground">
+          <p className="mt-0.5 text-sm text-muted-foreground">
             {stats.localCount} built-in local, {stats.agentCount} remote HTTP
             long-polling {stats.agentCount === 1 ? "agent" : "agents"}. Select a
             target to inspect runtime details or rotate credentials.
           </p>
         </div>
-        <Button size="sm" onClick={onAddTarget}>
-          <Plus className="size-3.5" />
+        <Button size="default" onClick={onAddTarget}>
+          <Plus className="size-4" />
           Add target
         </Button>
       </div>
@@ -461,16 +461,16 @@ function TargetsOverviewPane({
       {notice ? (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2 text-xs text-teal-800 dark:text-teal-200"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2.5 text-sm text-teal-800 dark:text-teal-200"
         >
           <div className="flex items-center gap-2">
-            <Check className="size-3.5 shrink-0" />
+            <Check className="size-4 shrink-0" />
             <span>{notice}</span>
           </div>
           <button
             type="button"
             onClick={onDismissNotice}
-            className="underline underline-offset-2 opacity-80 hover:opacity-100"
+            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
           >
             Dismiss
           </button>
@@ -479,7 +479,7 @@ function TargetsOverviewPane({
 
       <div className="grid shrink-0 grid-cols-2 border-b border-border bg-muted/15 sm:grid-cols-4 sm:divide-x sm:divide-border">
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Online</div>
+          <div className="text-sm text-muted-foreground">Online</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-teal-700 dark:text-teal-300">
               {stats.online}
@@ -488,7 +488,7 @@ function TargetsOverviewPane({
           </div>
         </div>
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Waiting</div>
+          <div className="text-sm text-muted-foreground">Waiting</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-sky-700 dark:text-sky-300">
               {stats.waiting}
@@ -497,7 +497,7 @@ function TargetsOverviewPane({
           </div>
         </div>
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Offline</div>
+          <div className="text-sm text-muted-foreground">Offline</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-destructive">
               {stats.offline}
@@ -506,7 +506,7 @@ function TargetsOverviewPane({
           </div>
         </div>
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Assigned projects</div>
+          <div className="text-sm text-muted-foreground">Assigned projects</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-foreground">
               {stats.projectCount}
@@ -524,7 +524,7 @@ function TargetsOverviewPane({
             <p className="text-sm font-medium text-foreground">
               No targets match current filters
             </p>
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               Adjust your search or status filter, or register a new remote
               agent target.
             </p>
@@ -557,16 +557,16 @@ function TargetsOverviewPane({
                           <span className="truncate font-mono text-sm font-medium text-foreground group-hover:underline">
                             {target.name}
                           </span>
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                             {target.mode}
                           </span>
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                        <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
                           {target.agent_info.hostname || "Not reported yet"}
                         </div>
                       </div>
 
-                      <div className="flex min-w-0 items-center gap-2 text-xs">
+                      <div className="flex min-w-0 items-center gap-2 text-sm">
                         <RuntimeIcon className="size-4 shrink-0 text-muted-foreground" />
                         <div className="min-w-0">
                           <div className="text-foreground">
@@ -574,17 +574,17 @@ function TargetsOverviewPane({
                               ? "Docker Compose"
                               : "Kubernetes"}
                           </div>
-                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          <div className="truncate font-mono text-xs text-muted-foreground">
                             {target.agent_info.runtime_version || "—"}
                           </div>
                         </div>
                       </div>
 
-                      <div className="font-mono text-xs text-foreground">
+                      <div className="font-mono text-sm text-foreground">
                         {count}
                       </div>
 
-                      <div className="text-xs text-muted-foreground">
+                      <div className="text-sm text-muted-foreground">
                         {target.mode === "local"
                           ? "Built-in"
                           : formatLastSeen(target.last_seen_at)}
@@ -658,30 +658,30 @@ function TargetDetailPane({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {/* Compact Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={onBackToOverview}
-              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
             >
-              <ArrowLeft className="size-3.5" />
+              <ArrowLeft className="size-4" />
               Overview
             </button>
-            <span className="text-xs text-muted-foreground/50">/</span>
-            <h1 className="font-mono text-base font-semibold tracking-tight">
+            <span className="text-sm text-muted-foreground/50">/</span>
+            <h1 className="font-mono text-lg font-semibold tracking-tight">
               {target.name}
             </h1>
             <TargetStatusBadge status={target.status} />
-            <span className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground">
               <RuntimeIcon className="size-3.5" />
               {target.target_type === "docker_compose"
                 ? "Docker Compose"
                 : "Kubernetes"}
             </span>
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             {isLocal
               ? "Auto-detected built-in local executor (zero network overhead, protected from deletion)."
               : "External node connected via outbound HTTP/HTTPS long-polling agent (zero inbound ports)."}
@@ -721,16 +721,16 @@ function TargetDetailPane({
       {notice ? (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2 text-xs text-teal-800 dark:text-teal-200"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2.5 text-sm text-teal-800 dark:text-teal-200"
         >
           <div className="flex items-center gap-2">
-            <Check className="size-3.5 shrink-0" />
+            <Check className="size-4 shrink-0" />
             <span>{notice}</span>
           </div>
           <button
             type="button"
             onClick={onDismissNotice}
-            className="underline underline-offset-2 opacity-80 hover:opacity-100"
+            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
           >
             Dismiss
           </button>
@@ -746,7 +746,7 @@ function TargetDetailPane({
                   <Clock className="size-4" />
                   Waiting for first agent heartbeat
                 </div>
-                <p className="text-xs text-sky-800/80 dark:text-sky-200/80">
+                <p className="text-sm text-sky-800/80 dark:text-sky-200/80">
                   Start the <span className="font-mono">lane -agent</span>{" "}
                   process on the remote node using the one-time token. Lost the
                   command? Rotate the token to generate a new install snippet.
@@ -765,7 +765,7 @@ function TargetDetailPane({
           ) : null}
 
           {target.status === "offline" ? (
-            <div className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-xs text-destructive">
+            <div className="flex items-start gap-2.5 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div className="space-y-0.5">
                 <div className="font-medium">Target is currently offline</div>
@@ -780,8 +780,8 @@ function TargetDetailPane({
 
           {/* Node Metadata */}
           <section className="overflow-hidden rounded-xl border border-border bg-card">
-            <div className="flex items-center gap-2 border-b border-border bg-muted/35 px-4 py-2.5 text-xs font-medium text-muted-foreground">
-              <Cpu className="size-3.5" />
+            <div className="flex items-center gap-2 border-b border-border bg-muted/35 px-4 py-2.5 text-sm font-medium text-foreground">
+              <Cpu className="size-4 text-muted-foreground" />
               Node & runtime details
             </div>
             <dl className="grid divide-y divide-border sm:grid-cols-2 sm:divide-y-0">
@@ -834,15 +834,17 @@ function TargetDetailPane({
                 <div
                   key={item.label}
                   className={cn(
-                    "px-4 py-3 text-xs",
+                    "px-4 py-3.5",
                     idx >= 2 && "sm:border-t sm:border-border",
                     idx % 2 === 1 && "sm:border-l sm:border-border",
                   )}
                 >
-                  <dt className="text-muted-foreground">{item.label}</dt>
+                  <dt className="text-xs text-muted-foreground">
+                    {item.label}
+                  </dt>
                   <dd
                     className={cn(
-                      "mt-1 text-foreground",
+                      "mt-1 text-sm text-foreground",
                       item.mono && "font-mono",
                     )}
                   >
@@ -855,12 +857,12 @@ function TargetDetailPane({
 
           {/* Attached Projects */}
           <section className="overflow-hidden rounded-xl border border-border bg-card">
-            <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-2.5 text-xs font-medium text-muted-foreground">
+            <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-2.5 text-sm font-medium text-foreground">
               <span>Assigned projects ({attachedProjects.length})</span>
             </div>
 
             {attachedProjects.length === 0 ? (
-              <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+              <p className="px-4 py-6 text-center text-sm text-muted-foreground">
                 No projects currently point to this target.
               </p>
             ) : (
@@ -876,7 +878,7 @@ function TargetDetailPane({
                     <li key={project.id}>
                       <Link
                         to={`/projects/${project.name}`}
-                        className="group flex items-center justify-between gap-3 px-4 py-3 text-xs transition-colors hover:bg-muted/30"
+                        className="group flex items-center justify-between gap-3 px-4 py-3 text-sm transition-colors hover:bg-muted/30"
                       >
                         <div className="flex min-w-0 items-center gap-2.5">
                           <span
@@ -888,11 +890,11 @@ function TargetDetailPane({
                           <span className="font-medium text-foreground group-hover:underline">
                             {project.display_name || project.name}
                           </span>
-                          <span className="font-mono text-muted-foreground">
+                          <span className="font-mono text-xs text-muted-foreground">
                             {project.name}
                           </span>
                           {target.target_type === "kubernetes" ? (
-                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                               ns/{project.k8s_namespace}
                             </span>
                           ) : null}
@@ -911,18 +913,16 @@ function TargetDetailPane({
             <div className="grid gap-6 md:grid-cols-2">
               <form
                 onSubmit={handleRenameSubmit}
-                className="space-y-3 rounded-xl border border-border bg-card p-4"
+                className="space-y-3 rounded-xl border border-border bg-card p-5"
               >
-                <h2 className="text-xs font-semibold">Rename target</h2>
+                <h2 className="text-sm font-semibold">Rename target</h2>
                 <div className="space-y-1.5">
-                  <Label htmlFor="rename-target-input" className="text-xs">
-                    Target name
-                  </Label>
+                  <Label htmlFor="rename-target-input">Target name</Label>
                   <Input
                     id="rename-target-input"
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
-                    className="h-8 font-mono text-xs"
+                    className="h-9 font-mono text-sm"
                   />
                 </div>
                 {renameError ? (
@@ -937,11 +937,11 @@ function TargetDetailPane({
                 </Button>
               </form>
 
-              <section className="space-y-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4">
-                <h2 className="text-xs font-semibold text-destructive">
+              <section className="space-y-3 rounded-xl border border-destructive/30 bg-destructive/5 p-5">
+                <h2 className="text-sm font-semibold text-destructive">
                   Delete target
                 </h2>
-                <p className="text-xs leading-relaxed text-muted-foreground">
+                <p className="text-sm leading-relaxed text-muted-foreground">
                   {canDelete
                     ? "Permanently removes this target from active selection and revokes its agent credentials."
                     : `Cannot delete while ${attachedProjects.length} ${

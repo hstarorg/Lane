@@ -63,7 +63,7 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
         </DialogHeader>
 
         <div className="space-y-4">
-          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-800 dark:text-amber-200">
             <ShieldAlert className="mt-0.5 size-4 shrink-0" />
             <span>
               This self-contained token is displayed once. Lane stores only the
@@ -73,7 +73,7 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="issued-server-url" className="text-xs">
+            <Label htmlFor="issued-server-url">
               Control plane URL embedded in token
             </Label>
             <Input
@@ -81,7 +81,7 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
               value={serverUrl}
               onChange={(e) => setServerUrl(e.target.value)}
               placeholder="http://192.168.31.252:8080"
-              className="h-8 font-mono text-xs"
+              className="h-9 font-mono text-sm"
             />
             <p className="text-xs text-muted-foreground">
               Make sure the remote node can reach this HTTP or HTTPS address.
@@ -90,21 +90,21 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <Label className="text-xs">Agent token</Label>
+              <Label>Agent token</Label>
               <Button
                 type="button"
                 variant="ghost"
-                size="xs"
+                size="sm"
                 onClick={() => copyValue("token", token)}
               >
                 {copiedField === "token" ? (
                   <>
-                    <Check className="size-3" />
+                    <Check className="size-3.5" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="size-3" />
+                    <Copy className="size-3.5" />
                     Copy token
                   </>
                 )}
@@ -116,9 +116,9 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
           </div>
 
           <div className="overflow-hidden rounded-xl border border-border bg-zinc-950 text-zinc-100">
-            <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-3.5 py-2">
-              <div className="flex items-center gap-2 text-xs text-zinc-300">
-                <Terminal className="size-3.5 text-zinc-500" />
+            <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-2">
+              <div className="flex items-center gap-2 text-sm text-zinc-300">
+                <Terminal className="size-4 text-zinc-500" />
                 <span>
                   {issued?.targetType === "kubernetes"
                     ? "Kubernetes install manifest"
@@ -128,24 +128,24 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
               <Button
                 type="button"
                 variant="ghost"
-                size="xs"
+                size="sm"
                 onClick={() => copyValue("command", command)}
                 className="text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
               >
                 {copiedField === "command" ? (
                   <>
-                    <Check className="size-3" />
+                    <Check className="size-3.5" />
                     Copied
                   </>
                 ) : (
                   <>
-                    <Copy className="size-3" />
+                    <Copy className="size-3.5" />
                     Copy command
                   </>
                 )}
               </Button>
             </div>
-            <pre className="max-h-72 overflow-auto p-3.5 font-mono text-xs leading-5 text-zinc-200">
+            <pre className="max-h-72 overflow-auto p-4 font-mono text-sm leading-6 text-zinc-200">
               {command}
             </pre>
           </div>

@@ -232,11 +232,11 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           </Link>
 
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="truncate text-base font-semibold tracking-tight">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="truncate text-lg font-semibold tracking-tight">
                 {project.display_name || project.name}
               </h1>
-              <span className="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+              <span className="rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-muted-foreground">
                 {project.name}
               </span>
               <ProjectStateBadge state={project.state} />
@@ -325,7 +325,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "border-b-2 py-2.5 text-xs font-medium transition-colors",
+                  "border-b-2 py-2.5 text-sm font-medium transition-colors",
                   active
                     ? "border-foreground text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -337,8 +337,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           })}
         </div>
 
-        <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <RuntimeIcon className="size-3.5" />
+        <div className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+          <RuntimeIcon className="size-4" />
           <span>{formatTargetType(project.target_type)}</span>
         </div>
       </div>
@@ -346,16 +346,16 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       {notice ? (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-5 py-2 text-xs text-teal-800 dark:text-teal-200"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-5 py-2.5 text-sm text-teal-800 dark:text-teal-200"
         >
           <div className="flex items-center gap-2">
-            <Check className="size-3.5 shrink-0" />
+            <Check className="size-4 shrink-0" />
             <span>{notice}</span>
           </div>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="underline underline-offset-2 opacity-80 hover:opacity-100"
+            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
           >
             Dismiss
           </button>
@@ -366,12 +366,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === "config" ? (
           <div className="flex h-full min-h-0 flex-col overflow-hidden">
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/20 px-5 py-2">
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/20 px-5 py-2.5">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
                   <Label
                     htmlFor="workspace-target"
-                    className="text-xs font-normal text-muted-foreground"
+                    className="text-sm font-normal text-muted-foreground"
                   >
                     Target
                   </Label>
@@ -380,16 +380,15 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     targets={compatibleTargets}
                     value={targetId}
                     onChange={setTargetId}
-                    size="sm"
-                    className="min-w-[180px]"
+                    className="min-w-[200px]"
                   />
                 </div>
 
                 {project.target_type === "kubernetes" ? (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <Label
                       htmlFor="workspace-namespace"
-                      className="text-xs font-normal text-muted-foreground"
+                      className="text-sm font-normal text-muted-foreground"
                     >
                       Namespace
                     </Label>
@@ -398,7 +397,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       value={namespace}
                       onChange={(e) => setNamespace(e.target.value)}
                       placeholder="default"
-                      className="h-7 w-32 bg-background font-mono text-xs"
+                      className="h-8 w-36 bg-background font-mono text-sm"
                     />
                   </div>
                 ) : null}
@@ -407,7 +406,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               <div className="flex items-center gap-2">
                 {configDirty ? (
                   <>
-                    <span className="text-xs text-amber-700 dark:text-amber-300">
+                    <span className="text-sm text-amber-700 dark:text-amber-300">
                       Unsaved changes
                     </span>
                     <Button
@@ -435,8 +434,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             </div>
 
             {deliveryChanged ? (
-              <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-5 py-1.5 text-xs text-muted-foreground">
-                <Info className="size-3.5 shrink-0" />
+              <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-5 py-2 text-sm text-muted-foreground">
+                <Info className="size-4 shrink-0" />
                 <span>
                   Target/namespace change applies on the next release. Active
                   workloads on{" "}
@@ -491,7 +490,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 onSubmit={handleSaveDetails}
                 className="space-y-4 rounded-xl border border-border bg-card p-5"
               >
-                <h2 className="text-sm font-semibold">Project details</h2>
+                <h2 className="text-base font-semibold">Project details</h2>
                 <div className="space-y-1.5">
                   <Label htmlFor="settings-display-name">Display name</Label>
                   <Input
@@ -510,9 +509,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     className="h-9"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-4 border-t border-border pt-3 text-xs">
+                <div className="grid grid-cols-2 gap-4 border-t border-border pt-3 text-sm">
                   <div>
-                    <div className="text-muted-foreground">
+                    <div className="text-xs text-muted-foreground">
                       Project identifier
                     </div>
                     <div className="mt-0.5 font-mono text-foreground">
@@ -520,7 +519,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     </div>
                   </div>
                   <div>
-                    <div className="text-muted-foreground">
+                    <div className="text-xs text-muted-foreground">
                       Orchestration type
                     </div>
                     <div className="mt-0.5 text-foreground">
@@ -536,10 +535,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               </form>
 
               <section className="space-y-3 rounded-xl border border-destructive/30 bg-destructive/5 p-5">
-                <h2 className="text-sm font-semibold text-destructive">
+                <h2 className="text-base font-semibold text-destructive">
                   Delete project
                 </h2>
-                <p className="text-xs leading-relaxed text-muted-foreground">
+                <p className="text-sm leading-relaxed text-muted-foreground">
                   {project.state === "inactive"
                     ? "Removes this project from the workspace list while keeping historical release audit records archived."
                     : "This project still has active or stopped workloads. Run Down first to release runtime resources before deleting."}

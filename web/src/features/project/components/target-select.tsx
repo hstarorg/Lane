@@ -38,7 +38,7 @@ export function TargetSelect({
       <SelectTrigger
         id={id}
         size={size}
-        className={cn("bg-background font-mono text-xs", className)}
+        className={cn("bg-background font-mono text-sm", className)}
       >
         <SelectValue>
           {selected ? (
@@ -55,7 +55,7 @@ export function TargetSelect({
                 )}
               />
               <span className="truncate">{selected.name}</span>
-              <span className="font-sans text-[11px] text-muted-foreground">
+              <span className="font-sans text-xs text-muted-foreground">
                 {selected.mode}
               </span>
             </span>
@@ -81,8 +81,8 @@ export function TargetSelect({
                         : "bg-destructive",
                   )}
                 />
-                <span className="font-mono text-xs">{target.name}</span>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="font-mono text-sm">{target.name}</span>
+                <span className="text-xs text-muted-foreground">
                   {target.mode}
                   {target.status === "online" ? "" : ` · ${target.status}`}
                 </span>

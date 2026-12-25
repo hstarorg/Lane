@@ -130,7 +130,7 @@ export function CreateProjectDialog({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 autoFocus
-                className="h-9 font-mono text-xs"
+                className="h-9 font-mono text-sm"
               />
               <p className="text-xs text-muted-foreground">
                 {targetType === "docker_compose"
@@ -237,7 +237,7 @@ export function CreateProjectDialog({
                   value={namespace}
                   onChange={(e) => setNamespace(e.target.value)}
                   placeholder="default"
-                  className="h-9 font-mono text-xs"
+                  className="h-9 font-mono text-sm"
                 />
               </div>
             ) : null}

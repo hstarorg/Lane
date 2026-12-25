@@ -70,39 +70,39 @@ export function EnvSecretsPanel({
   return (
     <div className="space-y-4">
       <section className="overflow-hidden rounded-xl border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border bg-muted/35 px-3.5 py-2">
+        <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-2.5">
           <div className="flex items-center gap-2">
             <KeyRound className="size-4 text-muted-foreground" />
-            <h2 className="text-xs font-medium text-foreground">
+            <h2 className="text-sm font-medium text-foreground">
               Environment variables
             </h2>
             <span className="font-mono text-xs text-muted-foreground">
               .env
             </span>
           </div>
-          <Button type="button" variant="ghost" size="xs" onClick={addEnvRow}>
-            <Plus className="size-3" />
+          <Button type="button" variant="ghost" size="sm" onClick={addEnvRow}>
+            <Plus className="size-3.5" />
             Add variable
           </Button>
         </div>
 
-        <div className="space-y-2 p-3">
+        <div className="space-y-2 p-3.5">
           {envRows.length === 0 ? (
-            <p className="py-3 text-center text-xs text-muted-foreground">
+            <p className="py-3 text-center text-sm text-muted-foreground">
               No plaintext variables configured.
             </p>
           ) : (
             envRows.map((row) => (
               <div
                 key={row.id}
-                className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-1.5"
+                className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-2"
               >
                 <Input
                   aria-label="Variable name"
                   placeholder="KEY"
                   value={row.key}
                   onChange={(e) => updateEnvRow(row.id, "key", e.target.value)}
-                  className="h-8 font-mono text-xs"
+                  className="h-9 font-mono text-sm"
                 />
                 <Input
                   aria-label="Variable value"
@@ -111,7 +111,7 @@ export function EnvSecretsPanel({
                   onChange={(e) =>
                     updateEnvRow(row.id, "value", e.target.value)
                   }
-                  className="h-8 font-mono text-xs"
+                  className="h-9 font-mono text-sm"
                 />
                 <Button
                   type="button"
@@ -120,7 +120,7 @@ export function EnvSecretsPanel({
                   aria-label={`Remove ${row.key || "variable"}`}
                   onClick={() => removeEnvRow(row.id)}
                 >
-                  <Trash2 className="size-3.5 text-muted-foreground" />
+                  <Trash2 className="size-4 text-muted-foreground" />
                 </Button>
               </div>
             ))
@@ -129,21 +129,21 @@ export function EnvSecretsPanel({
       </section>
 
       <section className="overflow-hidden rounded-xl border border-border bg-card">
-        <div className="flex items-center justify-between border-b border-border bg-muted/35 px-3.5 py-2">
+        <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-2.5">
           <div className="flex items-center gap-2">
             <Lock className="size-4 text-muted-foreground" />
-            <h2 className="text-xs font-medium text-foreground">
+            <h2 className="text-sm font-medium text-foreground">
               Encrypted secrets
             </h2>
           </div>
-          <span className="text-[11px] text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             Write-only · masked in logs
           </span>
         </div>
 
-        <div className="space-y-3 p-3">
+        <div className="space-y-3 p-3.5">
           {secretKeys.length === 0 ? (
-            <p className="py-1 text-xs text-muted-foreground">
+            <p className="py-1 text-sm text-muted-foreground">
               No secrets stored yet. Values are encrypted at rest and never
               returned to the browser.
             </p>
@@ -152,23 +152,23 @@ export function EnvSecretsPanel({
               {secretKeys.map((key) => (
                 <li
                   key={key}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
                 >
                   <span className="truncate font-mono font-medium text-foreground">
                     {key}
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-xs text-muted-foreground">
                       ••••••••
                     </span>
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon-xs"
+                      size="icon-sm"
                       aria-label={`Remove secret ${key}`}
                       onClick={() => onRemoveSecret(key)}
                     >
-                      <Trash2 className="size-3 text-muted-foreground" />
+                      <Trash2 className="size-3.5 text-muted-foreground" />
                     </Button>
                   </div>
                 </li>
@@ -176,14 +176,14 @@ export function EnvSecretsPanel({
             </ul>
           )}
 
-          <div className="space-y-2 border-t border-border pt-2.5">
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <div className="space-y-2 border-t border-border pt-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <Input
                 aria-label="New secret key"
                 placeholder="SECRET_KEY"
                 value={newSecretKey}
                 onChange={(e) => setNewSecretKey(e.target.value)}
-                className="h-8 font-mono text-xs"
+                className="h-9 font-mono text-sm"
               />
               <Input
                 aria-label="New secret value"
@@ -191,7 +191,7 @@ export function EnvSecretsPanel({
                 placeholder="Secret value"
                 value={newSecretVal}
                 onChange={(e) => setNewSecretVal(e.target.value)}
-                className="h-8 font-mono text-xs"
+                className="h-9 font-mono text-sm"
               />
             </div>
 
@@ -202,11 +202,11 @@ export function EnvSecretsPanel({
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size="default"
               onClick={handleSaveSecret}
               className="w-full"
             >
-              <Plus className="size-3.5" />
+              <Plus className="size-4" />
               Set secret
             </Button>
           </div>

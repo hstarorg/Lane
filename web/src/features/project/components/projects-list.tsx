@@ -33,21 +33,21 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
       <div className="flex shrink-0 items-center justify-between border-b border-border px-6 py-4">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight">Overview</h1>
-          <p className="text-xs text-muted-foreground">
+          <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">
             Select a project from the left rail to edit manifests, manage
             secrets, or trigger a release.
           </p>
         </div>
-        <Button size="sm" onClick={onCreateClick}>
-          <Plus className="size-3.5" />
+        <Button size="default" onClick={onCreateClick}>
+          <Plus className="size-4" />
           New project
         </Button>
       </div>
 
       <div className="grid shrink-0 grid-cols-2 border-b border-border bg-muted/15 sm:grid-cols-4 sm:divide-x sm:divide-border">
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Running</div>
+          <div className="text-sm text-muted-foreground">Running</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-teal-700 dark:text-teal-300">
               {summary.running}
@@ -56,7 +56,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           </div>
         </div>
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Stopped</div>
+          <div className="text-sm text-muted-foreground">Stopped</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-amber-700 dark:text-amber-300">
               {summary.stopped}
@@ -65,7 +65,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           </div>
         </div>
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Inactive</div>
+          <div className="text-sm text-muted-foreground">Inactive</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-foreground">
               {summary.inactive}
@@ -74,12 +74,12 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           </div>
         </div>
         <div className="px-6 py-4">
-          <div className="text-xs text-muted-foreground">Targets online</div>
+          <div className="text-sm text-muted-foreground">Targets online</div>
           <div className="mt-1 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-semibold text-foreground">
               {summary.targetsOnline}
             </span>
-            <span className="font-mono text-xs text-muted-foreground">
+            <span className="font-mono text-sm text-muted-foreground">
               / {summary.targetsTotal}
             </span>
           </div>
@@ -136,7 +136,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                             {project.name}
                           </span>
                           {hasUnpublished ? (
-                            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
                               Unpublished
                             </span>
                           ) : null}
@@ -148,7 +148,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                         ) : null}
                       </div>
 
-                      <div className="flex items-center gap-2 text-xs">
+                      <div className="flex items-center gap-2 text-sm">
                         <RuntimeIcon className="size-4 shrink-0 text-muted-foreground" />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
@@ -164,7 +164,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                               )}
                             />
                           </div>
-                          <div className="font-mono text-[11px] text-muted-foreground">
+                          <div className="font-mono text-xs text-muted-foreground">
                             {project.target_type === "kubernetes"
                               ? `ns/${project.k8s_namespace}`
                               : "Docker Compose"}
@@ -172,7 +172,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                         </div>
                       </div>
 
-                      <div className="text-xs">
+                      <div className="text-sm">
                         {activeRelease ? (
                           <div className="flex items-center gap-1.5 font-mono text-foreground">
                             <span className="text-muted-foreground">
@@ -187,7 +187,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                             Not deployed
                           </span>
                         )}
-                        <div className="mt-0.5 text-[11px] text-muted-foreground">
+                        <div className="mt-0.5 text-xs text-muted-foreground">
                           Updated {formatRelativeTime(project.updated_at)}
                         </div>
                       </div>
