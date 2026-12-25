@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react"
 import { Link } from "react-router"
 import {
   AlertTriangle,
+  ArrowLeft,
   Boxes,
   Check,
   ChevronRight,
@@ -11,7 +12,6 @@ import {
   KeyRound,
   Plus,
   Search,
-  Server,
   Trash2,
 } from "lucide-react"
 import { cn } from "cn"
@@ -69,9 +69,7 @@ export function TargetsView({
 }: TargetsViewProps) {
   const [query, setQuery] = useState("")
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
-  const [selectedId, setSelectedId] = useState<number | null>(
-    () => targets[0]?.id ?? null,
-  )
+  const [selectedId, setSelectedId] = useState<number | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [issuedToken, setIssuedToken] = useState<IssuedAgentToken | null>(null)
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
@@ -97,7 +95,10 @@ export function TargetsView({
   }, [targets, query, statusFilter])
 
   const selectedTarget = useMemo(
-    () => targets.find((t) => t.id === selectedId) ?? targets[0] ?? null,
+    () =>
+      selectedId === null
+        ? null
+        : (targets.find((t) => t.id === selectedId) ?? null),
     [targets, selectedId],
   )
 
@@ -163,7 +164,10 @@ export function TargetsView({
       {/* Left Rail */}
       <aside
         aria-label="Targets sidebar"
-        className="flex max-h-64 w-full shrink-0 flex-col border-b border-border bg-muted/20 lg:h-full lg:max-h-none lg:w-72 lg:border-r lg:border-b-0 xl:w-80"
+        className={cn(
+          "h-full w-full shrink-0 flex-col border-r border-border bg-muted/20 lg:flex lg:w-72 xl:w-80",
+          selectedTarget ? "hidden" : "flex",
+        )}
       >
         <div className="shrink-0 space-y-2.5 border-b border-border p-3">
           <Button
@@ -286,8 +290,13 @@ export function TargetsView({
         </div>
       </aside>
 
-      {/* Right Detail Stage */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      {/* Right Detail / Overview Stage */}
+      <main
+        className={cn(
+          "min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:flex",
+          selectedTarget ? "flex" : "hidden",
+        )}
+      >
         {selectedTarget ? (
           <TargetDetailPane
             key={selectedTarget.id}
@@ -295,6 +304,7 @@ export function TargetsView({
             attachedProjects={attachedProjects}
             existingNames={targets.map((t) => t.name)}
             notice={notice}
+            onBackToOverview={() => setSelectedId(null)}
             onDismissNotice={() => setNotice(null)}
             onRename={(nextName) => {
               onRenameTarget(selectedTarget.id, nextName)
@@ -304,22 +314,16 @@ export function TargetsView({
             onOpenDelete={() => setDeleteConfirmOpen(true)}
           />
         ) : (
-          <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-            <Server className="size-8 text-muted-foreground/50" />
-            <p className="mt-3 text-sm font-medium">No target selected</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Add a remote Docker host or Kubernetes cluster to deploy across
-              machines.
-            </p>
-            <Button
-              className="mt-4"
-              size="sm"
-              onClick={() => setCreateOpen(true)}
-            >
-              <Plus className="size-3.5" />
-              Add target
-            </Button>
-          </div>
+          <TargetsOverviewPane
+            targets={sortedTargets}
+            allTargets={targets}
+            projects={projects}
+            projectCountByTarget={projectCountByTarget}
+            notice={notice}
+            onDismissNotice={() => setNotice(null)}
+            onSelectTarget={(id) => setSelectedId(id)}
+            onAddTarget={() => setCreateOpen(true)}
+          />
         )}
       </main>
 
@@ -398,11 +402,216 @@ export function TargetsView({
   )
 }
 
+interface TargetsOverviewPaneProps {
+  targets: TargetRecord[]
+  allTargets: TargetRecord[]
+  projects: TargetProjectRef[]
+  projectCountByTarget: Map<number, number>
+  notice: string | null
+  onDismissNotice: () => void
+  onSelectTarget: (id: number) => void
+  onAddTarget: () => void
+}
+
+function TargetsOverviewPane({
+  targets,
+  allTargets,
+  projects,
+  projectCountByTarget,
+  notice,
+  onDismissNotice,
+  onSelectTarget,
+  onAddTarget,
+}: TargetsOverviewPaneProps) {
+  const stats = useMemo(() => {
+    const online = allTargets.filter((t) => t.status === "online").length
+    const waiting = allTargets.filter((t) => t.status === "waiting").length
+    const offline = allTargets.filter((t) => t.status === "offline").length
+    const localCount = allTargets.filter((t) => t.mode === "local").length
+    const agentCount = allTargets.length - localCount
+    return {
+      online,
+      waiting,
+      offline,
+      localCount,
+      agentCount,
+      projectCount: projects.length,
+    }
+  }, [allTargets, projects])
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between border-b border-border px-6 py-4">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">
+            Targets overview
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {stats.localCount} built-in local, {stats.agentCount} remote HTTP
+            long-polling {stats.agentCount === 1 ? "agent" : "agents"}. Select a
+            target to inspect runtime details or rotate credentials.
+          </p>
+        </div>
+        <Button size="sm" onClick={onAddTarget}>
+          <Plus className="size-3.5" />
+          Add target
+        </Button>
+      </div>
+
+      {notice ? (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2 text-xs text-teal-800 dark:text-teal-200"
+        >
+          <div className="flex items-center gap-2">
+            <Check className="size-3.5 shrink-0" />
+            <span>{notice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissNotice}
+            className="underline underline-offset-2 opacity-80 hover:opacity-100"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      <div className="grid shrink-0 grid-cols-2 border-b border-border bg-muted/15 sm:grid-cols-4 sm:divide-x sm:divide-border">
+        <div className="px-6 py-4">
+          <div className="text-xs text-muted-foreground">Online</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="font-mono text-2xl font-semibold text-teal-700 dark:text-teal-300">
+              {stats.online}
+            </span>
+            <span className="text-xs text-muted-foreground">ready</span>
+          </div>
+        </div>
+        <div className="px-6 py-4">
+          <div className="text-xs text-muted-foreground">Waiting</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="font-mono text-2xl font-semibold text-sky-700 dark:text-sky-300">
+              {stats.waiting}
+            </span>
+            <span className="text-xs text-muted-foreground">first poll</span>
+          </div>
+        </div>
+        <div className="px-6 py-4">
+          <div className="text-xs text-muted-foreground">Offline</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="font-mono text-2xl font-semibold text-destructive">
+              {stats.offline}
+            </span>
+            <span className="text-xs text-muted-foreground">disconnected</span>
+          </div>
+        </div>
+        <div className="px-6 py-4">
+          <div className="text-xs text-muted-foreground">Assigned projects</div>
+          <div className="mt-1 flex items-baseline gap-2">
+            <span className="font-mono text-2xl font-semibold text-foreground">
+              {stats.projectCount}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              across {allTargets.length} nodes
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {targets.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center px-6 py-16 text-center">
+            <p className="text-sm font-medium text-foreground">
+              No targets match current filters
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Adjust your search or status filter, or register a new remote
+              agent target.
+            </p>
+          </div>
+        ) : (
+          <div>
+            <div className="sticky top-0 z-10 grid grid-cols-[minmax(0,1.7fr)_minmax(0,1.6fr)_minmax(0,0.9fr)_minmax(0,1fr)_auto] items-center gap-4 border-b border-border bg-muted/35 px-6 py-2.5 text-xs font-medium text-muted-foreground backdrop-blur-xs">
+              <span>Target</span>
+              <span>Runtime</span>
+              <span>Projects</span>
+              <span>Last heartbeat</span>
+              <span className="text-right">Status</span>
+            </div>
+
+            <ul className="divide-y divide-border">
+              {targets.map((target) => {
+                const RuntimeIcon =
+                  target.target_type === "docker_compose" ? Container : Boxes
+                const count = projectCountByTarget.get(target.id) ?? 0
+
+                return (
+                  <li key={target.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTarget(target.id)}
+                      className="group grid w-full grid-cols-[minmax(0,1.7fr)_minmax(0,1.6fr)_minmax(0,0.9fr)_minmax(0,1fr)_auto] items-center gap-4 px-6 py-3.5 text-left transition-colors hover:bg-muted/30"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate font-mono text-sm font-medium text-foreground group-hover:underline">
+                            {target.name}
+                          </span>
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {target.mode}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                          {target.agent_info.hostname || "Not reported yet"}
+                        </div>
+                      </div>
+
+                      <div className="flex min-w-0 items-center gap-2 text-xs">
+                        <RuntimeIcon className="size-4 shrink-0 text-muted-foreground" />
+                        <div className="min-w-0">
+                          <div className="text-foreground">
+                            {target.target_type === "docker_compose"
+                              ? "Docker Compose"
+                              : "Kubernetes"}
+                          </div>
+                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                            {target.agent_info.runtime_version || "—"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="font-mono text-xs text-foreground">
+                        {count}
+                      </div>
+
+                      <div className="text-xs text-muted-foreground">
+                        {target.mode === "local"
+                          ? "Built-in"
+                          : formatLastSeen(target.last_seen_at)}
+                      </div>
+
+                      <div className="flex items-center justify-end gap-3">
+                        <TargetStatusBadge status={target.status} />
+                        <ChevronRight className="size-4 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+                      </div>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 interface TargetDetailPaneProps {
   target: TargetRecord
   attachedProjects: TargetProjectRef[]
   existingNames: string[]
   notice: string | null
+  onBackToOverview: () => void
   onDismissNotice: () => void
   onRename: (nextName: string) => void
   onOpenResetToken: () => void
@@ -416,6 +625,7 @@ function TargetDetailPane({
   attachedProjects,
   existingNames,
   notice,
+  onBackToOverview,
   onDismissNotice,
   onRename,
   onOpenResetToken,
@@ -451,6 +661,15 @@ function TargetDetailPane({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-6 py-3.5">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onBackToOverview}
+              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              <ArrowLeft className="size-3.5" />
+              Overview
+            </button>
+            <span className="text-xs text-muted-foreground/50">/</span>
             <h1 className="font-mono text-base font-semibold tracking-tight">
               {target.name}
             </h1>
