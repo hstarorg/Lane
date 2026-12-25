@@ -214,12 +214,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     version: string
     note: string
   }) {
+    if (configDirty) return
     setBusy(true)
     setActionError(null)
     try {
-      if (configDirty) {
-        await persistConfiguration()
-      }
       const created = await triggerRelease(project.name, input)
       setSelectedReleaseId(created.id)
       setTab("releases")
@@ -339,10 +337,44 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {configDirty ? (
+              <>
+                <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                  Unsaved
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="default"
+                  disabled={busy}
+                  onClick={discardConfiguration}
+                >
+                  <RotateCcw className="size-3.5" />
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="default"
+                  disabled={busy}
+                  onClick={saveConfiguration}
+                >
+                  <Save className="size-3.5" />
+                  {busy ? "Saving..." : "Save"}
+                </Button>
+              </>
+            ) : null}
+
             <Button
               type="button"
               size="default"
+              disabled={configDirty || busy}
+              title={
+                configDirty
+                  ? "Save or cancel unsaved changes first"
+                  : undefined
+              }
               onClick={() => setReleaseOpen(true)}
             >
               {project.state === "stopped" ? (
@@ -361,6 +393,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       type="button"
                       variant="outline"
                       size="icon"
+                      disabled={configDirty || busy}
+                      title={
+                        configDirty
+                          ? "Save or cancel unsaved changes first"
+                          : "Runtime actions"
+                      }
                       aria-label="Runtime actions"
                     />
                   }
@@ -554,34 +592,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 />
               </div>
             </div>
-
-            {configDirty ? (
-              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-background px-6 py-2.5">
-                <span className="text-sm text-amber-700 dark:text-amber-300">
-                  You have unsaved configuration changes
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={discardConfiguration}
-                  >
-                    <RotateCcw className="size-3.5" />
-                    Discard
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={saveConfiguration}
-                  >
-                    <Save className="size-3.5" />
-                    {busy ? "Saving..." : "Save changes"}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
           </div>
         ) : null}
 
@@ -674,7 +684,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         project={project}
         target={selectedTarget}
         nextSeq={nextSeq}
-        hasUnsavedChanges={configDirty}
         onConfirm={handleConfirmRelease}
       />
 

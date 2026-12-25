@@ -27,7 +27,6 @@ interface ReleaseDialogProps {
   project: Project
   target: TargetSummary | undefined
   nextSeq: number
-  hasUnsavedChanges: boolean
   onConfirm: (input: { version: string; note: string }) => void
 }
 
@@ -37,7 +36,6 @@ export function ReleaseDialog({
   project,
   target,
   nextSeq,
-  hasUnsavedChanges,
   onConfirm,
 }: ReleaseDialogProps) {
   const [version, setVersion] = useState("")
@@ -93,13 +91,6 @@ export function ReleaseDialog({
               </dd>
             </dl>
           </div>
-
-          {hasUnsavedChanges ? (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">
-              Your unsaved manifest or environment edits will be saved before
-              creating this release.
-            </div>
-          ) : null}
 
           <div className="space-y-1.5">
             <Label htmlFor="release-version">
