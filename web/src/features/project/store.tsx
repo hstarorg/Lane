@@ -7,6 +7,7 @@ import {
 import {
   ProjectStoreContext,
   type CreateProjectInput,
+  type CreateTargetInput,
   type ProjectStoreValue,
 } from "./store-context"
 import { starterManifest } from "./templates"
@@ -18,38 +19,101 @@ import type {
   TargetType,
 } from "./types"
 
-const MOCK_TARGETS: TargetSummary[] = [
+const INITIAL_TARGETS: TargetSummary[] = [
   {
     id: 1,
     name: "local-docker",
     target_type: "docker_compose",
     mode: "local",
+    status: "online",
     is_online: true,
     runtime_version: "Docker 27.5 · Compose v2.32",
+    agent_info: {
+      hostname: "lane-server",
+      os: "linux",
+      arch: "arm64",
+      agent_version: "built-in",
+      runtime_version: "Docker 27.5.1 · Compose v2.32.4",
+      work_dir: "/var/lib/lane/projects",
+    },
+    last_seen_at: "2026-12-25T15:10:00Z",
+    created_at: "2026-11-10T08:00:00Z",
   },
   {
     id: 2,
     name: "hk-vps-01",
     target_type: "docker_compose",
     mode: "agent",
+    status: "online",
     is_online: true,
     runtime_version: "Docker 27.4 · Compose v2.31",
+    agent_info: {
+      hostname: "hk-edge-01.internal",
+      os: "linux",
+      arch: "amd64",
+      agent_version: "v0.1.0",
+      runtime_version: "Docker 27.4.0 · Compose v2.31.0",
+      work_dir: "/var/lib/lane/projects",
+    },
+    last_seen_at: "2026-12-25T15:14:40Z",
+    created_at: "2026-11-22T14:20:00Z",
   },
   {
     id: 3,
     name: "local-k8s",
     target_type: "kubernetes",
     mode: "local",
+    status: "online",
     is_online: true,
     runtime_version: "Kubernetes v1.32.1",
+    agent_info: {
+      hostname: "lane-control-plane-0",
+      os: "linux",
+      arch: "arm64",
+      agent_version: "built-in",
+      runtime_version: "Kubernetes v1.32.1",
+      work_dir: "in-cluster",
+    },
+    last_seen_at: "2026-12-25T15:10:00Z",
+    created_at: "2026-11-10T08:00:00Z",
   },
   {
     id: 4,
     name: "prod-k8s-sg",
     target_type: "kubernetes",
     mode: "agent",
+    status: "offline",
     is_online: false,
     runtime_version: "Kubernetes v1.31.4",
+    agent_info: {
+      hostname: "sg-cluster-agent-6f9c8d",
+      os: "linux",
+      arch: "amd64",
+      agent_version: "v0.1.0",
+      runtime_version: "Kubernetes v1.31.4",
+      work_dir: "in-cluster",
+    },
+    last_seen_at: "2026-12-25T11:30:00Z",
+    created_at: "2026-12-01T09:15:00Z",
+  },
+  {
+    id: 5,
+    name: "tokyo-docker-new",
+    target_type: "docker_compose",
+    mode: "agent",
+    status: "waiting",
+    is_online: false,
+    runtime_version: "",
+    agent_info: {
+      hostname: "",
+      os: "",
+      arch: "",
+      agent_version: "",
+      runtime_version: "",
+      work_dir: "",
+    },
+    last_seen_at: null,
+    created_at: "2026-12-25T14:55:00Z",
   },
 ]
 
@@ -463,7 +527,8 @@ const INITIAL_RELEASES: Release[] = [
 ]
 
 export function ProjectStoreProvider({ children }: { children: ReactNode }) {
-  // shortcut: local in-memory mock store until /api/v1/projects & /releases are wired
+  // shortcut: local in-memory mock store until /api/v1/{projects,targets,releases} are wired
+  const [targets, setTargets] = useState<TargetSummary[]>(INITIAL_TARGETS)
   const [projects, setProjects] = useState<Project[]>(INITIAL_PROJECTS)
   const [releases, setReleases] = useState<Release[]>(INITIAL_RELEASES)
 
@@ -473,8 +538,8 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   )
 
   const getTargetById = useCallback(
-    (id: number) => MOCK_TARGETS.find((t) => t.id === id),
-    [],
+    (id: number) => targets.find((t) => t.id === id),
+    [targets],
   )
 
   const getProjectReleases = useCallback(
@@ -552,7 +617,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       if (!project) {
         throw new Error("Project not found")
       }
-      const target = MOCK_TARGETS.find((t) => t.id === project.target_id)
+      const target = targets.find((t) => t.id === project.target_id)
       const prevReleases = releases.filter((r) => r.project_id === projectId)
       const nextSeq =
         prevReleases.reduce((maxSeq, r) => Math.max(maxSeq, r.seq), 0) + 1
@@ -598,7 +663,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       )
       return nextRelease
     },
-    [projects, releases],
+    [projects, releases, targets],
   )
 
   const runRuntimeAction = useCallback(
@@ -620,10 +685,61 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
     setReleases((prev) => prev.filter((r) => r.project_id !== projectId))
   }, [])
 
+  const createTarget = useCallback((input: CreateTargetInput): TargetSummary => {
+    const created: TargetSummary = {
+      id: Date.now(),
+      name: input.name.trim(),
+      target_type: input.target_type,
+      mode: "agent",
+      status: "waiting",
+      is_online: false,
+      runtime_version: "",
+      agent_info: {
+        hostname: "",
+        os: "",
+        arch: "",
+        agent_version: "",
+        runtime_version: "",
+        work_dir: "",
+      },
+      last_seen_at: null,
+      created_at: new Date().toISOString(),
+    }
+    setTargets((prev) => [...prev, created])
+    return created
+  }, [])
+
+  const renameTarget = useCallback((targetId: number, name: string) => {
+    const clean = name.trim()
+    if (!clean) return
+    setTargets((prev) =>
+      prev.map((t) => (t.id === targetId ? { ...t, name: clean } : t)),
+    )
+  }, [])
+
+  const resetTargetToken = useCallback((targetId: number) => {
+    // Disconnecting active agent on token rotation returns it to offline/waiting until re-authenticated.
+    setTargets((prev) =>
+      prev.map((t) =>
+        t.id === targetId && t.mode === "agent"
+          ? {
+              ...t,
+              is_online: false,
+              status: t.last_seen_at ? "offline" : "waiting",
+            }
+          : t,
+      ),
+    )
+  }, [])
+
+  const deleteTarget = useCallback((targetId: number) => {
+    setTargets((prev) => prev.filter((t) => t.id !== targetId))
+  }, [])
+
   const value = useMemo<ProjectStoreValue>(
     () => ({
       projects,
-      targets: MOCK_TARGETS,
+      targets,
       releases,
       getProjectByName,
       getTargetById,
@@ -634,9 +750,14 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       triggerRelease,
       runRuntimeAction,
       deleteProject,
+      createTarget,
+      renameTarget,
+      resetTargetToken,
+      deleteTarget,
     }),
     [
       projects,
+      targets,
       releases,
       getProjectByName,
       getTargetById,
@@ -647,6 +768,10 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       triggerRelease,
       runRuntimeAction,
       deleteProject,
+      createTarget,
+      renameTarget,
+      resetTargetToken,
+      deleteTarget,
     ],
   )
 

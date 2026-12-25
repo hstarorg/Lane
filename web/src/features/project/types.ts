@@ -1,5 +1,6 @@
 export type TargetType = "docker_compose" | "kubernetes"
 export type TargetMode = "local" | "agent"
+export type TargetStatus = "online" | "waiting" | "offline"
 export type ProjectState = "inactive" | "running" | "stopped"
 export type ReleaseStatus =
   | "pending"
@@ -15,13 +16,26 @@ export type StepStatus =
   | "skipped"
   | "canceled"
 
+export interface TargetAgentInfo {
+  hostname: string
+  os: string
+  arch: string
+  agent_version: string
+  runtime_version: string
+  work_dir: string
+}
+
 export interface TargetSummary {
   id: number
   name: string
   target_type: TargetType
   mode: TargetMode
+  status: TargetStatus
   is_online: boolean
   runtime_version: string
+  agent_info: TargetAgentInfo
+  last_seen_at: string | null
+  created_at: string
 }
 
 export interface ReleaseStep {

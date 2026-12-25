@@ -47,9 +47,11 @@ export function TargetSelect({
                 aria-hidden="true"
                 className={cn(
                   "size-1.5 shrink-0 rounded-full",
-                  selected.is_online
+                  selected.status === "online"
                     ? "bg-teal-600 dark:bg-teal-400"
-                    : "bg-destructive",
+                    : selected.status === "waiting"
+                      ? "bg-sky-500"
+                      : "bg-destructive",
                 )}
               />
               <span className="truncate">{selected.name}</span>
@@ -72,15 +74,17 @@ export function TargetSelect({
                   aria-hidden="true"
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
-                    target.is_online
+                    target.status === "online"
                       ? "bg-teal-600 dark:bg-teal-400"
-                      : "bg-destructive",
+                      : target.status === "waiting"
+                        ? "bg-sky-500"
+                        : "bg-destructive",
                   )}
                 />
                 <span className="font-mono text-xs">{target.name}</span>
                 <span className="text-[11px] text-muted-foreground">
                   {target.mode}
-                  {target.is_online ? "" : " · offline"}
+                  {target.status === "online" ? "" : ` · ${target.status}`}
                 </span>
               </span>
             </SelectItem>

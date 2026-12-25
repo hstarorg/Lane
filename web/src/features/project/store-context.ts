@@ -11,6 +11,11 @@ export interface CreateProjectInput {
   use_starter_template: boolean
 }
 
+export interface CreateTargetInput {
+  name: string
+  target_type: TargetType
+}
+
 export interface ProjectStoreValue {
   projects: Project[]
   targets: TargetSummary[]
@@ -44,6 +49,10 @@ export interface ProjectStoreValue {
     action: "restart" | "stop" | "down",
   ) => void
   deleteProject: (projectId: number) => void
+  createTarget: (input: CreateTargetInput) => TargetSummary
+  renameTarget: (targetId: number, name: string) => void
+  resetTargetToken: (targetId: number) => void
+  deleteTarget: (targetId: number) => void
 }
 
 export const ProjectStoreContext = createContext<ProjectStoreValue | null>(null)
