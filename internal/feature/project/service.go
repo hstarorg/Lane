@@ -1,0 +1,421 @@
+package project
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hstarorg/lane/internal/crypto"
+	"github.com/hstarorg/lane/internal/db"
+	"github.com/hstarorg/lane/internal/errs"
+	"github.com/hstarorg/lane/internal/provider"
+	"github.com/uptrace/bun"
+)
+
+var (
+	projectNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$`)
+	envKeyRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+type ProjectView struct {
+	ID               int64             `json:"id"`
+	Name             string            `json:"name"`
+	DisplayName      string            `json:"display_name"`
+	Description      string            `json:"description"`
+	TargetType       db.TargetType     `json:"target_type"`
+	TargetID         int64             `json:"target_id"`
+	State            db.ProjectState   `json:"state"`
+	ManifestYAML     string            `json:"manifest_yaml"`
+	K8sNamespace     string            `json:"k8s_namespace"`
+	EnvVars          map[string]string `json:"env_vars"`
+	SecretKeys       []string          `json:"secret_keys"`
+	CurrentReleaseID *int64            `json:"current_release_id"`
+	CreatedAt        time.Time         `json:"created_at"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+}
+
+type CreateInput struct {
+	Name         string        `json:"name"`
+	DisplayName  string        `json:"display_name"`
+	Description  string        `json:"description"`
+	TargetType   db.TargetType `json:"target_type"`
+	TargetID     int64         `json:"target_id"`
+	K8sNamespace string        `json:"k8s_namespace"`
+	ManifestYAML string        `json:"manifest_yaml"`
+}
+
+type UpdateInput struct {
+	DisplayName   *string            `json:"display_name"`
+	Description   *string            `json:"description"`
+	TargetID      *int64             `json:"target_id"`
+	K8sNamespace  *string            `json:"k8s_namespace"`
+	ManifestYAML  *string            `json:"manifest_yaml"`
+	EnvVars       *map[string]string `json:"env_vars"`
+	SecretsSet    map[string]string  `json:"secrets_set"`
+	SecretsRemove []string           `json:"secrets_remove"`
+}
+
+type Service struct {
+	db          *bun.DB
+	secretKey   []byte
+	locker      *provider.ProjectLocker
+	hub         *provider.AgentHub
+	composeExec provider.Executor
+	k8sExec     provider.Executor
+}
+
+func NewService(
+	database *bun.DB,
+	secretKey []byte,
+	locker *provider.ProjectLocker,
+	hub *provider.AgentHub,
+	composeExec provider.Executor,
+	k8sExec provider.Executor,
+) *Service {
+	return &Service{
+		db:          database,
+		secretKey:   secretKey,
+		locker:      locker,
+		hub:         hub,
+		composeExec: composeExec,
+		k8sExec:     k8sExec,
+	}
+}
+
+func (s *Service) List(ctx context.Context) ([]ProjectView, error) {
+	var rows []db.Project
+	err := s.db.NewSelect().
+		Model(&rows).
+		Where("deleted_at IS NULL").
+		OrderExpr("updated_at DESC, id DESC").
+		Scan(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	out := make([]ProjectView, 0, len(rows))
+	for i := range rows {
+		view, err := s.toView(&rows[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, view)
+	}
+	return out, nil
+}
+
+func (s *Service) GetByName(ctx context.Context, name string) (ProjectView, error) {
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	return s.toView(row)
+}
+
+func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, error) {
+	slug := strings.ToLower(strings.TrimSpace(in.Name))
+	if !projectNameRe.MatchString(slug) {
+		return ProjectView{}, errs.BadRequest("project name must use lowercase letters, numbers, and hyphens")
+	}
+	if in.TargetType != db.TargetTypeDockerCompose && in.TargetType != db.TargetTypeKubernetes {
+		return ProjectView{}, errs.BadRequest("target_type must be docker_compose or kubernetes")
+	}
+
+	targetRow, err := s.findActiveTarget(ctx, in.TargetID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	if targetRow.TargetType != in.TargetType {
+		return ProjectView{}, errs.BadRequest("selected target does not match project target_type")
+	}
+
+	ns := "default"
+	if in.TargetType == db.TargetTypeKubernetes && strings.TrimSpace(in.K8sNamespace) != "" {
+		ns = strings.TrimSpace(in.K8sNamespace)
+	}
+	display := strings.TrimSpace(in.DisplayName)
+	if display == "" {
+		display = slug
+	}
+
+	now := time.Now().UTC()
+	row := &db.Project{
+		Name:         slug,
+		DisplayName:  display,
+		Description:  strings.TrimSpace(in.Description),
+		TargetType:   in.TargetType,
+		TargetID:     targetRow.ID,
+		State:        db.ProjectStateInactive,
+		ManifestYAML: in.ManifestYAML,
+		K8sNamespace: ns,
+		EnvVars:      map[string]string{},
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if _, err := s.db.NewInsert().Model(row).Exec(ctx); err != nil {
+		return ProjectView{}, db.WrapErr(err)
+	}
+	return s.toView(row)
+}
+
+func (s *Service) Update(ctx context.Context, name string, in UpdateInput) (ProjectView, error) {
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return ProjectView{}, err
+	}
+
+	if in.DisplayName != nil {
+		display := strings.TrimSpace(*in.DisplayName)
+		if display == "" {
+			display = row.Name
+		}
+		row.DisplayName = display
+	}
+	if in.Description != nil {
+		row.Description = strings.TrimSpace(*in.Description)
+	}
+	if in.TargetID != nil && *in.TargetID != row.TargetID {
+		targetRow, err := s.findActiveTarget(ctx, *in.TargetID)
+		if err != nil {
+			return ProjectView{}, err
+		}
+		if targetRow.TargetType != row.TargetType {
+			return ProjectView{}, errs.BadRequest("target must have the same orchestration type as the project")
+		}
+		row.TargetID = targetRow.ID
+	}
+	if in.K8sNamespace != nil && row.TargetType == db.TargetTypeKubernetes {
+		ns := strings.TrimSpace(*in.K8sNamespace)
+		if ns == "" {
+			ns = "default"
+		}
+		row.K8sNamespace = ns
+	}
+	if in.ManifestYAML != nil {
+		row.ManifestYAML = *in.ManifestYAML
+	}
+	if in.EnvVars != nil {
+		cleaned := make(map[string]string, len(*in.EnvVars))
+		for k, v := range *in.EnvVars {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				continue
+			}
+			cleaned[key] = v
+		}
+		row.EnvVars = cleaned
+	}
+
+	if len(in.SecretsSet) > 0 || len(in.SecretsRemove) > 0 {
+		secrets, err := crypto.DecryptSecrets(s.secretKey, row.SecretsEncrypted)
+		if err != nil {
+			return ProjectView{}, fmt.Errorf("decrypt project secrets: %w", err)
+		}
+		for _, k := range in.SecretsRemove {
+			delete(secrets, k)
+		}
+		for k, v := range in.SecretsSet {
+			key := strings.TrimSpace(k)
+			if !envKeyRe.MatchString(key) {
+				return ProjectView{}, errs.BadRequest("secret key must contain only letters, numbers, and underscores")
+			}
+			if v == "" {
+				return ProjectView{}, errs.BadRequest("secret value cannot be empty")
+			}
+			secrets[key] = v
+		}
+		enc, err := crypto.EncryptSecrets(s.secretKey, secrets)
+		if err != nil {
+			return ProjectView{}, fmt.Errorf("encrypt project secrets: %w", err)
+		}
+		row.SecretsEncrypted = enc
+	}
+
+	row.UpdatedAt = time.Now().UTC()
+	if _, err := s.db.NewUpdate().
+		Model(row).
+		Column("display_name", "description", "target_id", "k8s_namespace", "manifest_yaml", "env_vars", "secrets_encrypted", "updated_at").
+		WherePK().
+		Exec(ctx); err != nil {
+		return ProjectView{}, db.WrapErr(err)
+	}
+	return s.toView(row)
+}
+
+func (s *Service) RunAction(ctx context.Context, name string, action provider.RuntimeAction) (ProjectView, error) {
+	if action != provider.ActionRestart && action != provider.ActionStop && action != provider.ActionDown {
+		return ProjectView{}, errs.BadRequest("action must be restart, stop, or down")
+	}
+
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	switch action {
+	case provider.ActionRestart, provider.ActionStop:
+		if row.State != db.ProjectStateRunning {
+			return ProjectView{}, errs.Conflict("project must be running to " + string(action))
+		}
+	case provider.ActionDown:
+		if row.State == db.ProjectStateInactive {
+			return ProjectView{}, errs.Conflict("project is already inactive")
+		}
+	}
+
+	unlock, ok := s.locker.TryLock(row.ID)
+	if !ok {
+		return ProjectView{}, errs.Conflict("another release or runtime action is already in progress for this project")
+	}
+	defer unlock()
+
+	targetRow, err := s.findActiveTarget(ctx, row.TargetID)
+	if err != nil {
+		return ProjectView{}, err
+	}
+	req := provider.ActionRequest{
+		ProjectName:  row.Name,
+		TargetType:   row.TargetType,
+		K8sNamespace: row.K8sNamespace,
+		Action:       action,
+	}
+
+	if targetRow.Mode == db.TargetModeLocal {
+		execImpl := s.executorFor(row.TargetType)
+		if execImpl == nil {
+			return ProjectView{}, errs.BadRequest("no local executor configured for " + string(row.TargetType))
+		}
+		if err := execImpl.RunAction(ctx, req); err != nil {
+			return ProjectView{}, fmt.Errorf("execute %s: %w", action, err)
+		}
+	} else {
+		doneCh := make(chan provider.AgentEvent, 1)
+		cmd := provider.AgentCommand{
+			ID:      fmt.Sprintf("action-%d-%d", row.ID, time.Now().UnixNano()),
+			Kind:    "action",
+			Payload: req,
+		}
+		if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
+			if ev.Done {
+				select {
+				case doneCh <- ev:
+				default:
+				}
+			}
+		}); err != nil {
+			return ProjectView{}, err
+		}
+		select {
+		case ev := <-doneCh:
+			if ev.Error != "" {
+				return ProjectView{}, errs.BadRequest(ev.Error)
+			}
+		case <-ctx.Done():
+			return ProjectView{}, ctx.Err()
+		case <-time.After(30 * time.Second):
+			return ProjectView{}, errs.Conflict("timed out waiting for remote agent action")
+		}
+	}
+
+	now := time.Now().UTC()
+	switch action {
+	case provider.ActionRestart:
+		row.State = db.ProjectStateRunning
+	case provider.ActionStop:
+		row.State = db.ProjectStateStopped
+	case provider.ActionDown:
+		row.State = db.ProjectStateInactive
+		row.CurrentReleaseID = nil
+	}
+	row.UpdatedAt = now
+	if _, err := s.db.NewUpdate().
+		Model(row).
+		Column("state", "current_release_id", "updated_at").
+		WherePK().
+		Exec(ctx); err != nil {
+		return ProjectView{}, fmt.Errorf("update project state: %w", err)
+	}
+	return s.toView(row)
+}
+
+func (s *Service) Delete(ctx context.Context, name string) error {
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return err
+	}
+	if row.State != db.ProjectStateInactive {
+		return errs.Conflict("project must be inactive (run Down first) before deleting")
+	}
+	now := time.Now().UTC()
+	_, err = s.db.NewUpdate().
+		Model((*db.Project)(nil)).
+		Set("deleted_at = ?, updated_at = ?", now, now).
+		Where("id = ? AND deleted_at IS NULL", row.ID).
+		Exec(ctx)
+	return err
+}
+
+func (s *Service) executorFor(t db.TargetType) provider.Executor {
+	if t == db.TargetTypeKubernetes {
+		return s.k8sExec
+	}
+	return s.composeExec
+}
+
+func (s *Service) findActiveByName(ctx context.Context, name string) (*db.Project, error) {
+	row := new(db.Project)
+	err := s.db.NewSelect().
+		Model(row).
+		Where("name = ? AND deleted_at IS NULL", strings.ToLower(strings.TrimSpace(name))).
+		Scan(ctx)
+	if err != nil {
+		return nil, db.WrapErr(err)
+	}
+	return row, nil
+}
+
+func (s *Service) findActiveTarget(ctx context.Context, id int64) (*db.Target, error) {
+	row := new(db.Target)
+	err := s.db.NewSelect().
+		Model(row).
+		Where("id = ? AND deleted_at IS NULL", id).
+		Scan(ctx)
+	if err != nil {
+		return nil, db.WrapErr(err)
+	}
+	return row, nil
+}
+
+func (s *Service) toView(p *db.Project) (ProjectView, error) {
+	secrets, err := crypto.DecryptSecrets(s.secretKey, p.SecretsEncrypted)
+	if err != nil {
+		return ProjectView{}, fmt.Errorf("read secret keys: %w", err)
+	}
+	keys := make([]string, 0, len(secrets))
+	for k := range secrets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	env := p.EnvVars
+	if env == nil {
+		env = map[string]string{}
+	}
+	return ProjectView{
+		ID:               p.ID,
+		Name:             p.Name,
+		DisplayName:      p.DisplayName,
+		Description:      p.Description,
+		TargetType:       p.TargetType,
+		TargetID:         p.TargetID,
+		State:            p.State,
+		ManifestYAML:     p.ManifestYAML,
+		K8sNamespace:     p.K8sNamespace,
+		EnvVars:          env,
+		SecretKeys:       keys,
+		CurrentReleaseID: p.CurrentReleaseID,
+		CreatedAt:        p.CreatedAt,
+		UpdatedAt:        p.UpdatedAt,
+	}, nil
+}

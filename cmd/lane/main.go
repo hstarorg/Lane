@@ -6,11 +6,16 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
+	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
+	"github.com/hstarorg/lane/internal/feature/project"
+	"github.com/hstarorg/lane/internal/feature/release"
 	"github.com/hstarorg/lane/internal/feature/target"
 	"github.com/hstarorg/lane/internal/provider"
 	"github.com/hstarorg/lane/internal/server"
@@ -57,18 +62,38 @@ func main() {
 	// Flush SQLite WAL checkpoint after HTTP server finishes draining.
 	defer func() { _ = database.Close() }()
 
+	dataDir := dataDirFromDSN(cfg.DB)
+	secretKey, err := crypto.LoadOrCreateSecretKey(os.Getenv("LANE_SECRET_KEY"), filepath.Join(dataDir, ".lane.key"))
+	if err != nil {
+		slog.Error("load secret key", "err", err)
+		os.Exit(1)
+	}
+
 	srv := server.New(database, web.DistFS(), buildVersion())
 	api := srv.Group("/api/v1")
 
 	authSvc := auth.NewService(database)
 	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	composeExec := provider.NewComposeExecutor(filepath.Join(dataDir, "projects"))
+	k8sExec := provider.NewK8sExecutor()
+	logStream := release.NewLiveLogStream()
+	authSvc.SetSessionKickHook(logStream.KickSession)
+
 	targetSvc := target.NewService(database, hub)
 	if err := targetSvc.EnsureLocalTargets(ctx); err != nil {
 		slog.Warn("probe local targets failed", "err", err)
 	}
+	projectSvc := project.NewService(database, secretKey, locker, hub, composeExec, k8sExec)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, composeExec, k8sExec, logStream)
+	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {
+		slog.Warn("recover orphaned releases failed", "err", err)
+	}
 
 	auth.RegisterRoutes(api, authSvc)
 	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
 
 	if err := server.Start(ctx, srv, cfg.Addr); err != nil {
 		slog.Error("server exited", "err", err)
@@ -95,4 +120,16 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func dataDirFromDSN(dsn string) string {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") || dsn == ":memory:" {
+		return "data"
+	}
+	clean := strings.TrimPrefix(strings.SplitN(dsn, "?", 2)[0], "file:")
+	dir := filepath.Dir(clean)
+	if dir == "" || dir == "." {
+		return "data"
+	}
+	return dir
 }
