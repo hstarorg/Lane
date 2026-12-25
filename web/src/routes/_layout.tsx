@@ -2,6 +2,7 @@ import { useState } from "react"
 import { NavLink, Outlet, useLoaderData, useNavigate } from "react-router"
 import { FolderKanban, LogOut, Server, Shield } from "lucide-react"
 import { cn } from "cn"
+import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
 import { logout } from "@/features/auth/api"
 import { LaneMark } from "@/features/auth/components/auth-shell"
@@ -67,22 +68,23 @@ export function AppLayout() {
               </nav>
             </div>
 
-            <div className="flex items-center gap-3.5">
+            <div className="flex items-center gap-2.5">
               {info?.version ? (
                 <span className="hidden font-mono text-xs text-muted-foreground md:inline">
                   {info.version}
                 </span>
               ) : null}
+              <ThemeToggle />
               <span className="hidden text-sm font-medium text-muted-foreground sm:inline">
                 {user.username}
               </span>
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 onClick={handleSignOut}
                 disabled={signingOut}
               >
-                <LogOut className="size-3.5" />
+                <LogOut className="size-4" />
                 Sign out
               </Button>
             </div>
