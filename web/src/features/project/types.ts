@@ -1,0 +1,79 @@
+export type TargetType = "docker_compose" | "kubernetes"
+export type TargetMode = "local" | "agent"
+export type ProjectState = "inactive" | "running" | "stopped"
+export type ReleaseStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "canceled"
+export type StepStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "skipped"
+  | "canceled"
+
+export interface TargetSummary {
+  id: number
+  name: string
+  target_type: TargetType
+  mode: TargetMode
+  is_online: boolean
+  runtime_version: string
+}
+
+export interface ReleaseStep {
+  id: number
+  step_order: number
+  step_key: "preflight" | "prepare" | "pull" | "apply" | "verify"
+  step_name: string
+  status: StepStatus
+  error_message: string
+  log_text: string
+  duration_ms: number
+}
+
+export interface Release {
+  id: number
+  project_id: number
+  target_id: number
+  target_name: string
+  seq: number
+  version: string
+  note: string
+  status: ReleaseStatus
+  snapshot_manifest: string
+  snapshot_k8s_namespace: string
+  snapshot_env_vars: Record<string, string>
+  error_message: string
+  created_at: string
+  finished_at: string | null
+  steps: ReleaseStep[]
+}
+
+export interface Project {
+  id: number
+  name: string
+  display_name: string
+  description: string
+  target_type: TargetType
+  target_id: number
+  state: ProjectState
+  manifest_yaml: string
+  k8s_namespace: string
+  env_vars: Record<string, string>
+  secret_keys: string[]
+  current_release_id: number | null
+  created_at: string
+  updated_at: string
+}
+
+export function formatTargetType(type: TargetType): string {
+  return type === "docker_compose" ? "Docker Compose" : "Kubernetes"
+}
+
+export function manifestFileName(type: TargetType): string {
+  return type === "docker_compose" ? "compose.yaml" : "manifest.yaml"
+}
