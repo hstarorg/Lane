@@ -11,6 +11,8 @@ import (
 
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
+	"github.com/hstarorg/lane/internal/feature/target"
+	"github.com/hstarorg/lane/internal/provider"
 	"github.com/hstarorg/lane/internal/server"
 	"github.com/hstarorg/lane/web"
 )
@@ -56,8 +58,17 @@ func main() {
 	defer func() { _ = database.Close() }()
 
 	srv := server.New(database, web.DistFS(), buildVersion())
+	api := srv.Group("/api/v1")
+
 	authSvc := auth.NewService(database)
-	auth.RegisterRoutes(srv.Group("/api/v1"), authSvc)
+	hub := provider.NewAgentHub()
+	targetSvc := target.NewService(database, hub)
+	if err := targetSvc.EnsureLocalTargets(ctx); err != nil {
+		slog.Warn("probe local targets failed", "err", err)
+	}
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
 
 	if err := server.Start(ctx, srv, cfg.Addr); err != nil {
 		slog.Error("server exited", "err", err)
