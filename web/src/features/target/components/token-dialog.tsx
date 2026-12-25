@@ -1,0 +1,162 @@
+import { useMemo, useState } from "react"
+import { Check, Copy, ShieldAlert, Terminal } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { buildInstallCommand, encodeAgentToken } from "../install"
+import type { IssuedAgentToken } from "../types"
+
+interface TokenDialogProps {
+  issued: IssuedAgentToken | null
+  onClose: () => void
+}
+
+export function TokenDialog({ issued, onClose }: TokenDialogProps) {
+  const [serverUrl, setServerUrl] = useState(
+    () => issued?.initialServerUrl ?? window.location.origin,
+  )
+  const [copiedField, setCopiedField] = useState<"token" | "command" | null>(
+    null,
+  )
+
+  const token = useMemo(() => {
+    if (!issued) return ""
+    return encodeAgentToken(serverUrl || window.location.origin, issued.secret)
+  }, [issued, serverUrl])
+
+  const command = useMemo(() => {
+    if (!issued) return ""
+    return buildInstallCommand(issued.targetType, token, issued.targetName)
+  }, [issued, token])
+
+  async function copyValue(kind: "token" | "command", text: string) {
+    await navigator.clipboard.writeText(text)
+    setCopiedField(kind)
+    setTimeout(() => setCopiedField(null), 1500)
+  }
+
+  return (
+    <Dialog open={issued !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>
+            {issued?.reason === "reset"
+              ? `New agent token for ${issued.targetName}`
+              : `Connect ${issued?.targetName ?? "target"}`}
+          </DialogTitle>
+          <DialogDescription>
+            Run this command on the remote{" "}
+            {issued?.targetType === "kubernetes"
+              ? "Kubernetes cluster"
+              : "Docker host"}
+            . The agent polls Lane over outbound HTTP/HTTPS with zero inbound
+            ports required.
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+            <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+            <span>
+              This self-contained token is displayed once. Lane stores only the
+              SHA-256 hash of its secret. If you lose it, use Reset token to
+              issue a new one.
+            </span>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="issued-server-url" className="text-xs">
+              Control plane URL embedded in token
+            </Label>
+            <Input
+              id="issued-server-url"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="http://192.168.31.252:8080"
+              className="h-8 font-mono text-xs"
+            />
+            <p className="text-xs text-muted-foreground">
+              Make sure the remote node can reach this HTTP or HTTPS address.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label className="text-xs">Agent token</Label>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => copyValue("token", token)}
+              >
+                {copiedField === "token" ? (
+                  <>
+                    <Check className="size-3" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3" />
+                    Copy token
+                  </>
+                )}
+              </Button>
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-border bg-muted/40 px-3 py-2 font-mono text-xs break-all text-foreground">
+              {token}
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-border bg-zinc-950 text-zinc-100">
+            <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-3.5 py-2">
+              <div className="flex items-center gap-2 text-xs text-zinc-300">
+                <Terminal className="size-3.5 text-zinc-500" />
+                <span>
+                  {issued?.targetType === "kubernetes"
+                    ? "Kubernetes install manifest"
+                    : "Docker host install command"}
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => copyValue("command", command)}
+                className="text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              >
+                {copiedField === "command" ? (
+                  <>
+                    <Check className="size-3" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="size-3" />
+                    Copy command
+                  </>
+                )}
+              </Button>
+            </div>
+            <pre className="max-h-72 overflow-auto p-3.5 font-mono text-xs leading-5 text-zinc-200">
+              {command}
+            </pre>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button type="button" onClick={onClose}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

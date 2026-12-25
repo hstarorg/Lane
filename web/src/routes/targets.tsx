@@ -1,13 +1,24 @@
+import { useProjectStore } from "@/features/project/store-context"
+import { TargetsView } from "@/features/target/components/targets-view"
+
 export function TargetsRoute() {
+  const {
+    targets,
+    projects,
+    createTarget,
+    renameTarget,
+    resetTargetToken,
+    deleteTarget,
+  } = useProjectStore()
+
   return (
-    <div className="h-full w-full overflow-y-auto p-6">
-      <div className="space-y-2">
-        <h1 className="text-xl font-semibold tracking-tight">Targets</h1>
-        <p className="text-sm text-muted-foreground">
-          Deployment targets and outbound Agent onboarding UI will be added
-          next.
-        </p>
-      </div>
-    </div>
+    <TargetsView
+      targets={targets}
+      projects={projects}
+      onCreateTarget={createTarget}
+      onRenameTarget={renameTarget}
+      onResetToken={resetTargetToken}
+      onDeleteTarget={deleteTarget}
+    />
   )
 }
