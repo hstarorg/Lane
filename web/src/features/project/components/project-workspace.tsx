@@ -337,35 +337,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {configDirty ? (
-              <>
-                <span className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                  Unsaved
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="default"
-                  disabled={busy}
-                  onClick={discardConfiguration}
-                >
-                  <RotateCcw className="size-3.5" />
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="default"
-                  disabled={busy}
-                  onClick={saveConfiguration}
-                >
-                  <Save className="size-3.5" />
-                  {busy ? "Saving..." : "Save"}
-                </Button>
-              </>
-            ) : null}
-
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               size="default"
@@ -456,13 +428,19 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "border-b-2 pb-2.5 text-sm font-medium transition-colors",
+                  "inline-flex items-center gap-1.5 border-b-2 pb-2.5 text-sm font-medium transition-colors",
                   active
                     ? "border-foreground text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
                 )}
               >
                 {item.label}
+                {item.id === "config" && configDirty ? (
+                  <span
+                    aria-label="Unsaved changes"
+                    className="size-1.5 rounded-full bg-amber-500"
+                  />
+                ) : null}
               </button>
             )
           })}
@@ -508,6 +486,35 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === "config" ? (
           <div className="flex h-full min-h-0 flex-col overflow-hidden">
+            {configDirty ? (
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/25 bg-amber-500/10 px-6 py-2">
+                <span className="text-sm text-amber-800 dark:text-amber-200">
+                  Unsaved configuration changes — save or cancel before deploying
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={discardConfiguration}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={saveConfiguration}
+                  >
+                    <Save className="size-3.5" />
+                    {busy ? "Saving..." : "Save"}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
             <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] lg:divide-x lg:divide-border">
               <div className="min-h-0 overflow-hidden">
                 <ManifestEditor
