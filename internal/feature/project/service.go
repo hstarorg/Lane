@@ -2,6 +2,8 @@ package project
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -115,9 +117,19 @@ func (s *Service) GetByName(ctx context.Context, name string) (ProjectView, erro
 }
 
 func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, error) {
-	slug := strings.ToLower(strings.TrimSpace(in.Name))
-	if !projectNameRe.MatchString(slug) {
-		return ProjectView{}, errs.BadRequest("project name must use lowercase letters, numbers, and hyphens")
+	display := strings.TrimSpace(in.DisplayName)
+	rawName := strings.ToLower(strings.TrimSpace(in.Name))
+	if display == "" {
+		display = rawName
+	}
+	if display == "" {
+		return ProjectView{}, errs.BadRequest("project name is required")
+	}
+	if len([]rune(display)) > 80 {
+		return ProjectView{}, errs.BadRequest("project name must be at most 80 characters")
+	}
+	if rawName != "" && !projectNameRe.MatchString(rawName) {
+		return ProjectView{}, errs.BadRequest("project identifier must use lowercase letters, numbers, and hyphens")
 	}
 	if in.TargetType != db.TargetTypeDockerCompose && in.TargetType != db.TargetTypeKubernetes {
 		return ProjectView{}, errs.BadRequest("target_type must be docker_compose or kubernetes")
@@ -135,29 +147,46 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, erro
 	if in.TargetType == db.TargetTypeKubernetes && strings.TrimSpace(in.K8sNamespace) != "" {
 		ns = strings.TrimSpace(in.K8sNamespace)
 	}
-	display := strings.TrimSpace(in.DisplayName)
-	if display == "" {
-		display = slug
-	}
 
 	now := time.Now().UTC()
-	row := &db.Project{
-		Name:         slug,
-		DisplayName:  display,
-		Description:  strings.TrimSpace(in.Description),
-		TargetType:   in.TargetType,
-		TargetID:     targetRow.ID,
-		State:        db.ProjectStateInactive,
-		ManifestYAML: in.ManifestYAML,
-		K8sNamespace: ns,
-		EnvVars:      map[string]string{},
-		CreatedAt:    now,
-		UpdatedAt:    now,
+	attempts := 1
+	if rawName == "" {
+		attempts = 5
 	}
-	if _, err := s.db.NewInsert().Model(row).Exec(ctx); err != nil {
-		return ProjectView{}, db.WrapErr(err)
+
+	var row *db.Project
+	for i := 0; i < attempts; i++ {
+		slug := rawName
+		if slug == "" {
+			slug = generateProjectID()
+		}
+		row = &db.Project{
+			Name:         slug,
+			DisplayName:  display,
+			Description:  strings.TrimSpace(in.Description),
+			TargetType:   in.TargetType,
+			TargetID:     targetRow.ID,
+			State:        db.ProjectStateInactive,
+			ManifestYAML: in.ManifestYAML,
+			K8sNamespace: ns,
+			EnvVars:      map[string]string{},
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if _, err := s.db.NewInsert().Model(row).Exec(ctx); err != nil {
+			wrapped := db.WrapErr(err)
+			if rawName == "" && errors.Is(wrapped, errs.ErrConflict) && i+1 < attempts {
+				continue
+			}
+			return ProjectView{}, wrapped
+		}
+		return s.toView(row)
 	}
-	return s.toView(row)
+	return ProjectView{}, errs.Conflict("could not allocate unique project identifier")
+}
+
+func generateProjectID() string {
+	return "prj-" + strings.ToLower(rand.Text()[:8])
 }
 
 func (s *Service) Update(ctx context.Context, name string, in UpdateInput) (ProjectView, error) {

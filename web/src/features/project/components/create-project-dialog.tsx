@@ -18,8 +18,6 @@ import { useProjectStore } from "../store-context"
 import type { TargetType } from "../types"
 import { TargetSelect } from "./target-select"
 
-const PROJECT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$/
-
 interface CreateProjectDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -30,9 +28,8 @@ export function CreateProjectDialog({
   onOpenChange,
 }: CreateProjectDialogProps) {
   const navigate = useNavigate()
-  const { projects, targets, createProject } = useProjectStore()
+  const { targets, createProject } = useProjectStore()
 
-  const [name, setName] = useState("")
   const [displayName, setDisplayName] = useState("")
   const [description, setDescription] = useState("")
   const [targetType, setTargetType] = useState<TargetType>("docker_compose")
@@ -45,7 +42,8 @@ export function CreateProjectDialog({
   const compatibleTargets = targets.filter((t) => t.target_type === targetType)
   const effectiveTargetId = compatibleTargets.some((t) => t.id === targetId)
     ? targetId
-    : ((compatibleTargets.find((t) => t.mode === "local") ?? compatibleTargets[0])?.id ?? 0)
+    : ((compatibleTargets.find((t) => t.mode === "local") ??
+        compatibleTargets[0])?.id ?? 0)
 
   function handleTargetTypeChange(nextType: TargetType) {
     setTargetType(nextType)
@@ -56,7 +54,6 @@ export function CreateProjectDialog({
   }
 
   function resetForm() {
-    setName("")
     setDisplayName("")
     setDescription("")
     setTargetType("docker_compose")
@@ -71,31 +68,26 @@ export function CreateProjectDialog({
     e.preventDefault()
     setError(null)
 
-    const slug = name.trim().toLowerCase()
-    if (!slug) {
+    const cleanName = displayName.trim()
+    if (!cleanName) {
       setError("Enter a project name.")
       return
     }
-    if (!PROJECT_NAME_RE.test(slug)) {
-      setError(
-        "Use lowercase letters, numbers, and hyphens only (must start and end with a letter or number).",
-      )
-      return
-    }
-    if (projects.some((p) => p.name === slug)) {
-      setError(`Project "${slug}" already exists.`)
+    if (cleanName.length > 80) {
+      setError("Project name must be at most 80 characters.")
       return
     }
     if (effectiveTargetId <= 0) {
-      setError("Add a matching delivery target first before creating this project.")
+      setError(
+        "Add a matching delivery target first before creating this project.",
+      )
       return
     }
 
     setSubmitting(true)
     try {
       const created = await createProject({
-        name: slug,
-        display_name: displayName,
+        display_name: cleanName,
         description,
         target_type: targetType,
         target_id: effectiveTargetId,
@@ -127,40 +119,23 @@ export function CreateProjectDialog({
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
           <DialogDescription>
-            Choose a short identifier and orchestration type. You can switch
-            between matching targets anytime later.
+            An immutable identifier (<span className="font-mono">prj-xxxxxxxx</span>)
+            is generated automatically for Compose projects, Kubernetes labels,
+            and URLs.
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="project-slug">Project name</Label>
-              <Input
-                id="project-slug"
-                placeholder="blog-api"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                autoFocus
-                className="h-9 font-mono text-sm"
-              />
-              <p className="text-xs text-muted-foreground">
-                {targetType === "docker_compose"
-                  ? `Maps to docker compose -p ${name.trim() || "<name>"}`
-                  : `Injects label lane.io/project=${name.trim() || "<name>"}`}
-              </p>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="project-display-name">Display name</Label>
-              <Input
-                id="project-display-name"
-                placeholder="Blog API (optional)"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                className="h-9"
-              />
-            </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="project-display-name">Project name</Label>
+            <Input
+              id="project-display-name"
+              placeholder="Blog API"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              autoFocus
+              className="h-9"
+            />
           </div>
 
           <div className="space-y-1.5">

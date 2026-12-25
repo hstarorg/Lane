@@ -86,10 +86,9 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 		t.Fatalf("insert local target: %v", err)
 	}
 
-	// Create a project.
+	// Create a project without explicit identifier -> auto-generates prj-xxxxxxxx.
 	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
-		"name":          "blog-api",
-		"display_name":  "Blog API",
+		"display_name":  "博客 API",
 		"description":   "Demo service",
 		"target_type":   "docker_compose",
 		"target_id":     localTarget.ID,
@@ -98,14 +97,25 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /projects = %d %s", rec.Code, rec.Body.String())
 	}
+	var createdProjResp struct {
+		Project project.ProjectView `json:"project"`
+	}
+	decodeJSON(t, rec, &createdProjResp)
+	projectID := createdProjResp.Project.Name
+	if !strings.HasPrefix(projectID, "prj-") || len(projectID) != 12 {
+		t.Fatalf("expected auto-generated prj-<8chars>, got %q", projectID)
+	}
+	if createdProjResp.Project.DisplayName != "博客 API" {
+		t.Fatalf("expected display_name 博客 API, got %q", createdProjResp.Project.DisplayName)
+	}
 
 	// Update env vars and write-only secrets -> response exposes keys only, never values.
-	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/blog-api", map[string]any{
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projectID, map[string]any{
 		"env_vars":    map[string]string{"LOG_LEVEL": "info"},
 		"secrets_set": map[string]string{"API_SECRET": "super-secret-value-999"},
 	}, cookie, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("PATCH /projects/blog-api = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("PATCH /projects/%s = %d %s", projectID, rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "super-secret-value-999") {
 		t.Fatalf("secret plaintext leaked in PATCH response: %s", rec.Body.String())
@@ -119,7 +129,7 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 	}
 
 	// Trigger a release and wait briefly for background 5-step runner to complete.
-	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/blog-api/releases", map[string]string{
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/releases", map[string]string{
 		"version": "1.0.0",
 		"note":    "initial deploy",
 	}, cookie, nil)
@@ -155,7 +165,7 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 	}
 
 	// Project is now running -> delete must fail with 409.
-	if rec := doJSON(srv, http.MethodDelete, "/api/v1/projects/blog-api", nil, cookie, nil); rec.Code != http.StatusConflict {
+	if rec := doJSON(srv, http.MethodDelete, "/api/v1/projects/"+projectID, nil, cookie, nil); rec.Code != http.StatusConflict {
 		t.Fatalf("DELETE running project = %d, want 409", rec.Code)
 	}
 
@@ -168,7 +178,7 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 		{"stop", db.ProjectStateStopped},
 		{"down", db.ProjectStateInactive},
 	} {
-		rec = doJSON(srv, http.MethodPost, "/api/v1/projects/blog-api/actions/"+tc.action, nil, cookie, nil)
+		rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/actions/"+tc.action, nil, cookie, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("action %s = %d %s", tc.action, rec.Code, rec.Body.String())
 		}
@@ -182,7 +192,7 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 	}
 
 	// Verify release history still has exactly 1 release (runtime actions did not pollute releases).
-	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/blog-api/releases", nil, cookie, nil)
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/releases", nil, cookie, nil)
 	var listRelResp struct {
 		Releases []release.ReleaseView `json:"releases"`
 	}
@@ -198,7 +208,7 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 	}
 
 	// Delete now succeeds because project is inactive.
-	if rec := doJSON(srv, http.MethodDelete, "/api/v1/projects/blog-api", nil, cookie, nil); rec.Code != http.StatusNoContent {
+	if rec := doJSON(srv, http.MethodDelete, "/api/v1/projects/"+projectID, nil, cookie, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE inactive project = %d, want 204", rec.Code)
 	}
 }

@@ -3,7 +3,6 @@ import type { UpdateProjectPayload } from "./api"
 import type { Project, Release, TargetSummary, TargetType } from "./types"
 
 export interface CreateProjectInput {
-  name: string
   display_name: string
   description: string
   target_type: TargetType

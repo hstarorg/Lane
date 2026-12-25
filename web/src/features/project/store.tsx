@@ -255,14 +255,13 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   const createProject = useCallback(
     async (input: CreateProjectInput): Promise<Project> => {
       const created = await createProjectApi({
-        name: input.name,
         display_name: input.display_name,
         description: input.description,
         target_type: input.target_type,
         target_id: input.target_id,
         k8s_namespace: input.k8s_namespace,
         manifest_yaml: input.use_starter_template
-          ? starterManifest(input.target_type, input.name)
+          ? starterManifest(input.target_type)
           : "",
       })
       setProjects((prev) => [created, ...prev])

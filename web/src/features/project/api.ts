@@ -62,7 +62,6 @@ export async function listProjects(signal?: AbortSignal): Promise<Project[]> {
 }
 
 export async function createProjectApi(input: {
-  name: string
   display_name: string
   description: string
   target_type: TargetType

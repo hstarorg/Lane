@@ -2,7 +2,7 @@ import type { TargetType } from "./types"
 
 export function starterManifest(
   targetType: TargetType,
-  projectName = "my-service",
+  projectName = "${PROJECT_NAME}",
 ): string {
   if (targetType === "docker_compose") {
     return `services:
