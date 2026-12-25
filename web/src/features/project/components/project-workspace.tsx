@@ -2,10 +2,9 @@ import { useMemo, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router"
 import {
   ArrowLeft,
-  Boxes,
   Check,
-  Container,
   Info,
+  MoreHorizontal,
   Play,
   RefreshCw,
   Rocket,
@@ -24,9 +23,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { formatRelativeTime } from "../format"
 import { useProjectStore } from "../store-context"
 import { formatTargetType, type Project, type Release } from "../types"
 import { EnvSecretsPanel, type EnvRow } from "./env-secrets-panel"
@@ -120,8 +125,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           currentRelease.snapshot_k8s_namespace))
 
   const nextSeq = (releases[0]?.seq ?? 0) + 1
-  const RuntimeIcon =
-    project.target_type === "docker_compose" ? Container : Boxes
 
   function saveConfiguration() {
     updateProjectConfig(project.id, {
@@ -134,7 +137,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       env_vars: rowsToEnvRecord(envRows),
       secret_keys: secretKeys,
     })
-    setNotice("Workspace configuration saved.")
+    setNotice("Configuration saved.")
   }
 
   function discardConfiguration() {
@@ -175,16 +178,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   function handleRuntimeAction(action: "restart" | "stop" | "down") {
     runRuntimeAction(project.id, action)
     if (action === "restart") {
-      setNotice(
-        "Restarted running workloads in place (no new release created).",
-      )
+      setNotice("Restarted running workloads in place.")
     } else if (action === "stop") {
       setNotice("Stopped workloads. Release history and volumes preserved.")
     } else {
       setDownConfirmOpen(false)
-      setNotice(
-        "Released runtime resources (volumes/PVCs preserved). Project is now inactive.",
-      )
+      setNotice("Released runtime resources. Project is now inactive.")
     }
   }
 
@@ -192,9 +191,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setManifest(release.snapshot_manifest)
     setEnvRows(envRecordToRows(release.snapshot_env_vars))
     setTab("config")
-    setNotice(
-      `Loaded manifest and environment variables from release #${release.seq} into the editor.`,
-    )
+    setNotice(`Loaded manifest from release #${release.seq} into the editor.`)
   }
 
   function handleSaveDetails(e: FormEvent<HTMLFormElement>) {
@@ -216,99 +213,95 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       ? "Deploy"
       : project.state === "stopped"
         ? "Start"
-        : "Release update"
+        : "Release"
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Row 1: Dockge-style compact action header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-background px-5 py-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <Link
-            to="/projects"
-            aria-label="Back to projects"
-            className="inline-flex items-center text-muted-foreground hover:text-foreground lg:hidden"
-          >
-            <ArrowLeft className="size-4" />
-          </Link>
+      {/* Unified Compact Header + Tabs (1 divider line total) */}
+      <div className="shrink-0 border-b border-border bg-background px-6 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Link
+              to="/projects"
+              aria-label="Back to projects"
+              className="inline-flex items-center text-muted-foreground hover:text-foreground lg:hidden"
+            >
+              <ArrowLeft className="size-4" />
+            </Link>
+            <h1 className="truncate text-lg font-semibold tracking-tight">
+              {project.display_name || project.name}
+            </h1>
+            <ProjectStateBadge state={project.state} />
+            {currentRelease ? (
+              <span className="hidden font-mono text-xs text-muted-foreground sm:inline">
+                #{currentRelease.seq} · {currentRelease.version}
+              </span>
+            ) : null}
+          </div>
 
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="truncate text-lg font-semibold tracking-tight">
-                {project.display_name || project.name}
-              </h1>
-              <span className="rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                {project.name}
-              </span>
-              <ProjectStateBadge state={project.state} />
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
-              <span>
-                Active:{" "}
-                <span className="font-mono text-foreground">
-                  {currentRelease
-                    ? `#${currentRelease.seq} (${currentRelease.version})`
-                    : "None"}
-                </span>
-              </span>
-              <span>Updated {formatRelativeTime(project.updated_at)}</span>
-            </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="default"
+              onClick={() => setReleaseOpen(true)}
+            >
+              {project.state === "stopped" ? (
+                <Play className="size-3.5" />
+              ) : (
+                <Rocket className="size-3.5" />
+              )}
+              {releaseLabel}
+            </Button>
+
+            {project.state !== "inactive" ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      aria-label="Runtime actions"
+                    />
+                  }
+                >
+                  <MoreHorizontal className="size-4" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  {project.state === "running" ? (
+                    <>
+                      <DropdownMenuItem
+                        onClick={() => handleRuntimeAction("restart")}
+                      >
+                        <RefreshCw className="size-4" />
+                        Restart
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onClick={() => handleRuntimeAction("stop")}
+                      >
+                        <Square className="size-4" />
+                        Stop
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  ) : null}
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => setDownConfirmOpen(true)}
+                  >
+                    <Trash2 className="size-4" />
+                    Down (release)
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => setReleaseOpen(true)}
-          >
-            {project.state === "stopped" ? (
-              <Play className="size-3.5" />
-            ) : (
-              <Rocket className="size-3.5" />
-            )}
-            {releaseLabel}
-          </Button>
-
-          {project.state === "running" ? (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => handleRuntimeAction("restart")}
-              >
-                <RefreshCw className="size-3.5" />
-                Restart
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => handleRuntimeAction("stop")}
-              >
-                <Square className="size-3.5" />
-                Stop
-              </Button>
-            </>
-          ) : null}
-
-          {project.state !== "inactive" ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setDownConfirmOpen(true)}
-            >
-              <Trash2 className="size-3.5" />
-              Down
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Row 2: Workspace Tabs */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-5">
-        <div role="tablist" className="-mb-px flex items-center gap-5">
+        <div
+          role="tablist"
+          className="mt-3 -mb-px flex items-center gap-6"
+        >
           {(
             [
               { id: "config", label: "Configuration" },
@@ -325,7 +318,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
                 className={cn(
-                  "border-b-2 py-2.5 text-sm font-medium transition-colors",
+                  "border-b-2 pb-2.5 text-sm font-medium transition-colors",
                   active
                     ? "border-foreground text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",
@@ -336,17 +329,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             )
           })}
         </div>
-
-        <div className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-          <RuntimeIcon className="size-4" />
-          <span>{formatTargetType(project.target_type)}</span>
-        </div>
       </div>
 
       {notice ? (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-5 py-2.5 text-sm text-teal-800 dark:text-teal-200"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2 text-sm text-teal-800 dark:text-teal-200"
         >
           <div className="flex items-center gap-2">
             <Check className="size-4 shrink-0" />
@@ -362,95 +350,11 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         </div>
       ) : null}
 
-      {/* Row 3: Full-Height Stage */}
+      {/* Full-Height Workspace Body */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === "config" ? (
           <div className="flex h-full min-h-0 flex-col overflow-hidden">
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-muted/20 px-5 py-2.5">
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="flex items-center gap-2">
-                  <Label
-                    htmlFor="workspace-target"
-                    className="text-sm font-normal text-muted-foreground"
-                  >
-                    Target
-                  </Label>
-                  <TargetSelect
-                    id="workspace-target"
-                    targets={compatibleTargets}
-                    value={targetId}
-                    onChange={setTargetId}
-                    className="min-w-[200px]"
-                  />
-                </div>
-
-                {project.target_type === "kubernetes" ? (
-                  <div className="flex items-center gap-2">
-                    <Label
-                      htmlFor="workspace-namespace"
-                      className="text-sm font-normal text-muted-foreground"
-                    >
-                      Namespace
-                    </Label>
-                    <Input
-                      id="workspace-namespace"
-                      value={namespace}
-                      onChange={(e) => setNamespace(e.target.value)}
-                      placeholder="default"
-                      className="h-8 w-36 bg-background font-mono text-sm"
-                    />
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="flex items-center gap-2">
-                {configDirty ? (
-                  <>
-                    <span className="text-sm text-amber-700 dark:text-amber-300">
-                      Unsaved changes
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={discardConfiguration}
-                    >
-                      <RotateCcw className="size-3.5" />
-                      Discard
-                    </Button>
-                  </>
-                ) : null}
-                <Button
-                  type="button"
-                  variant={configDirty ? "default" : "outline"}
-                  size="sm"
-                  disabled={!configDirty}
-                  onClick={saveConfiguration}
-                >
-                  <Save className="size-3.5" />
-                  Save
-                </Button>
-              </div>
-            </div>
-
-            {deliveryChanged ? (
-              <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/35 px-5 py-2 text-sm text-muted-foreground">
-                <Info className="size-4 shrink-0" />
-                <span>
-                  Target/namespace change applies on the next release. Active
-                  workloads on{" "}
-                  <span className="font-mono text-foreground">
-                    {currentRelease.target_name}
-                    {project.target_type === "kubernetes"
-                      ? `/${currentRelease.snapshot_k8s_namespace}`
-                      : ""}
-                  </span>{" "}
-                  remain untouched.
-                </span>
-              </div>
-            ) : null}
-
-            <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:divide-x lg:divide-border">
+            <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] lg:divide-x lg:divide-border">
               <div className="min-h-0 overflow-hidden">
                 <ManifestEditor
                   projectName={project.name}
@@ -460,7 +364,71 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   dirty={manifest !== project.manifest_yaml}
                 />
               </div>
-              <div className="min-h-0 overflow-y-auto bg-muted/10 p-4">
+
+              <div className="min-h-0 overflow-y-auto px-5 py-5">
+                <section className="space-y-3 pb-5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-medium text-foreground">
+                      Delivery
+                    </h2>
+                    <span className="text-xs text-muted-foreground">
+                      {formatTargetType(project.target_type)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <Label
+                        htmlFor="workspace-target"
+                        className="text-xs text-muted-foreground"
+                      >
+                        Target
+                      </Label>
+                      <TargetSelect
+                        id="workspace-target"
+                        targets={compatibleTargets}
+                        value={targetId}
+                        onChange={setTargetId}
+                        className="h-9 w-full"
+                      />
+                    </div>
+
+                    {project.target_type === "kubernetes" ? (
+                      <div className="space-y-1.5">
+                        <Label
+                          htmlFor="workspace-namespace"
+                          className="text-xs text-muted-foreground"
+                        >
+                          Namespace
+                        </Label>
+                        <Input
+                          id="workspace-namespace"
+                          value={namespace}
+                          onChange={(e) => setNamespace(e.target.value)}
+                          placeholder="default"
+                          className="h-9 bg-background font-mono text-sm"
+                        />
+                      </div>
+                    ) : null}
+
+                    {deliveryChanged ? (
+                      <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
+                        <Info className="mt-0.5 size-3.5 shrink-0" />
+                        <span>
+                          Applies on next release. Running workloads on{" "}
+                          <span className="font-mono text-foreground">
+                            {currentRelease.target_name}
+                            {project.target_type === "kubernetes"
+                              ? `/${currentRelease.snapshot_k8s_namespace}`
+                              : ""}
+                          </span>{" "}
+                          stay untouched.
+                        </span>
+                      </p>
+                    ) : null}
+                  </div>
+                </section>
+
                 <EnvSecretsPanel
                   envRows={envRows}
                   onEnvRowsChange={setEnvRows}
@@ -470,6 +438,33 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 />
               </div>
             </div>
+
+            {configDirty ? (
+              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-background px-6 py-2.5">
+                <span className="text-sm text-amber-700 dark:text-amber-300">
+                  You have unsaved configuration changes
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={discardConfiguration}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    Discard
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={saveConfiguration}
+                  >
+                    <Save className="size-3.5" />
+                    Save changes
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -484,12 +479,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         ) : null}
 
         {tab === "settings" ? (
-          <div className="h-full overflow-y-auto p-6">
-            <div className="max-w-xl space-y-6">
-              <form
-                onSubmit={handleSaveDetails}
-                className="space-y-4 rounded-xl border border-border bg-card p-5"
-              >
+          <div className="h-full overflow-y-auto px-8 py-6">
+            <div className="max-w-lg space-y-8">
+              <form onSubmit={handleSaveDetails} className="space-y-4">
                 <h2 className="text-base font-semibold">Project details</h2>
                 <div className="space-y-1.5">
                   <Label htmlFor="settings-display-name">Display name</Label>
@@ -509,7 +501,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     className="h-9"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-4 border-t border-border pt-3 text-sm">
+                <div className="grid grid-cols-2 gap-4 pt-1 text-sm">
                   <div>
                     <div className="text-xs text-muted-foreground">
                       Project identifier
@@ -534,14 +526,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 </div>
               </form>
 
-              <section className="space-y-3 rounded-xl border border-destructive/30 bg-destructive/5 p-5">
+              <section className="space-y-3 border-t border-border pt-6">
                 <h2 className="text-base font-semibold text-destructive">
                   Delete project
                 </h2>
                 <p className="text-sm leading-relaxed text-muted-foreground">
                   {project.state === "inactive"
-                    ? "Removes this project from the workspace list while keeping historical release audit records archived."
-                    : "This project still has active or stopped workloads. Run Down first to release runtime resources before deleting."}
+                    ? "Removes this project from the workspace list while keeping historical release records archived."
+                    : "Run Down first to release runtime resources before deleting this project."}
                 </p>
                 <Button
                   type="button"

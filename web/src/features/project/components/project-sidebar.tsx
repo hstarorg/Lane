@@ -5,16 +5,6 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useProjectStore } from "../store-context"
-import type { ProjectState } from "../types"
-
-type StateFilter = "all" | ProjectState
-
-const FILTERS: { value: StateFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "running", label: "Running" },
-  { value: "stopped", label: "Stopped" },
-  { value: "inactive", label: "Inactive" },
-]
 
 interface ProjectSidebarProps {
   onCreateClick: () => void
@@ -27,13 +17,11 @@ export function ProjectSidebar({
 }: ProjectSidebarProps) {
   const { projects, getTargetById, getCurrentRelease } = useProjectStore()
   const [query, setQuery] = useState("")
-  const [stateFilter, setStateFilter] = useState<StateFilter>("all")
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (!q) return projects
     return projects.filter((p) => {
-      if (stateFilter !== "all" && p.state !== stateFilter) return false
-      if (!q) return true
       const target = getTargetById(p.target_id)
       return (
         p.name.toLowerCase().includes(q) ||
@@ -41,7 +29,7 @@ export function ProjectSidebar({
         (target?.name.toLowerCase().includes(q) ?? false)
       )
     })
-  }, [projects, query, stateFilter, getTargetById])
+  }, [projects, query, getTargetById])
 
   return (
     <aside
@@ -51,7 +39,7 @@ export function ProjectSidebar({
         className,
       )}
     >
-      <div className="shrink-0 space-y-2.5 border-b border-border p-3">
+      <div className="shrink-0 space-y-2.5 p-3">
         <Button
           type="button"
           size="default"
@@ -72,36 +60,9 @@ export function ProjectSidebar({
             className="h-9 bg-background pl-8 text-sm"
           />
         </div>
-
-        <div
-          role="tablist"
-          aria-label="Filter projects"
-          className="grid grid-cols-4 gap-0.5 rounded-lg border border-border bg-background p-0.5"
-        >
-          {FILTERS.map((item) => {
-            const active = stateFilter === item.value
-            return (
-              <button
-                key={item.value}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setStateFilter(item.value)}
-                className={cn(
-                  "rounded-md py-1 text-xs font-medium transition-colors",
-                  active
-                    ? "bg-muted text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {item.label}
-              </button>
-            )
-          })}
-        </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {filtered.length === 0 ? (
           <div className="px-3 py-10 text-center text-sm text-muted-foreground">
             {projects.length === 0
@@ -109,7 +70,7 @@ export function ProjectSidebar({
               : "No matching projects."}
           </div>
         ) : (
-          <ul className="space-y-1">
+          <ul className="space-y-0.5">
             {filtered.map((project) => {
               const target = getTargetById(project.target_id)
               const activeRelease = getCurrentRelease(project)
@@ -136,7 +97,7 @@ export function ProjectSidebar({
                         "group relative flex flex-col gap-1 rounded-lg px-3 py-2.5 transition-colors",
                         isActive
                           ? "bg-background text-foreground shadow-xs ring-1 ring-border"
-                          : "text-foreground/90 hover:bg-background/70",
+                          : "text-foreground/90 hover:bg-background/60",
                       )
                     }
                   >
@@ -144,7 +105,10 @@ export function ProjectSidebar({
                       <div className="flex min-w-0 items-center gap-2">
                         <span
                           aria-label={project.state}
-                          className={cn("size-2 shrink-0 rounded-full", dotClass)}
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            dotClass,
+                          )}
                         />
                         <span className="truncate text-sm font-medium">
                           {project.display_name || project.name}

@@ -1,10 +1,8 @@
 import { useRef, type KeyboardEvent } from "react"
-import { FileCode2, Sparkles } from "lucide-react"
+import { Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { starterManifest } from "../templates"
 import { manifestFileName, type TargetType } from "../types"
-
-const BUILTIN_VARS = ["${PROJECT_NAME}", "${RELEASE_ID}", "${VERSION}"] as const
 
 interface ManifestEditorProps {
   projectName: string
@@ -40,38 +38,18 @@ export function ManifestEditor({
     })
   }
 
-  function insertVariable(token: string) {
-    const el = textareaRef.current
-    if (!el) {
-      onChange(value + token)
-      return
-    }
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    const next = `${value.slice(0, start)}${token}${value.slice(end)}`
-    onChange(next)
-    requestAnimationFrame(() => {
-      el.focus()
-      el.selectionStart = start + token.length
-      el.selectionEnd = start + token.length
-    })
-  }
-
   return (
-    <div className="flex h-full min-h-0 flex-col bg-zinc-950">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-4 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <FileCode2 className="size-4 text-zinc-400" />
-          <span className="font-mono text-sm font-medium text-zinc-100">
+    <div className="flex h-full min-h-0 flex-col bg-muted/25 dark:bg-zinc-950/60">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-sm font-medium text-foreground">
             {fileName}
           </span>
-          <span className="text-xs text-zinc-500">
-            {lines.length} {lines.length === 1 ? "line" : "lines"}
+          <span className="text-xs text-muted-foreground">
+            {lines.length} lines
           </span>
           {dirty ? (
-            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-xs font-medium text-amber-300">
-              Unsaved
-            </span>
+            <span className="size-1.5 rounded-full bg-amber-500" title="Unsaved" />
           ) : null}
         </div>
 
@@ -80,17 +58,17 @@ export function ManifestEditor({
           variant="ghost"
           size="sm"
           onClick={() => onChange(starterManifest(targetType, projectName))}
-          className="text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+          className="text-muted-foreground hover:text-foreground"
         >
           <Sparkles className="size-3.5" />
-          Insert starter template
+          Template
         </Button>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 overflow-auto bg-zinc-950 text-zinc-100">
+      <div className="relative flex min-h-0 flex-1 overflow-auto">
         <div
           aria-hidden="true"
-          className="sticky left-0 shrink-0 select-none border-r border-zinc-800/80 bg-zinc-950 px-3.5 py-3 text-right font-mono text-xs leading-6 text-zinc-600"
+          className="sticky left-0 shrink-0 select-none border-r border-border/60 bg-muted/20 px-3.5 py-3 text-right font-mono text-xs leading-6 text-muted-foreground/50 dark:bg-zinc-950/40"
         >
           {Array.from({ length: lineCount }, (_, i) => (
             <div key={i + 1}>{i + 1}</div>
@@ -112,26 +90,8 @@ export function ManifestEditor({
               : "# Define your Kubernetes manifests here (separate with ---)..."
           }
           rows={lineCount}
-          className="min-h-full w-full flex-1 resize-none bg-transparent px-4 py-3 font-mono text-sm leading-6 text-zinc-100 outline-none placeholder:text-zinc-600"
+          className="min-h-full w-full flex-1 resize-none bg-transparent px-4 py-3 font-mono text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground/50"
         />
-      </div>
-
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900/80 px-4 py-2 text-xs text-zinc-400">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span>Variables:</span>
-          {BUILTIN_VARS.map((token) => (
-            <button
-              key={token}
-              type="button"
-              onClick={() => insertVariable(token)}
-              title={`Insert ${token}`}
-              className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-xs text-zinc-200 transition-colors hover:border-zinc-500 hover:bg-zinc-800"
-            >
-              {token}
-            </button>
-          ))}
-        </div>
-        <span className="text-xs text-zinc-500">Tab = 2 spaces</span>
       </div>
     </div>
   )
