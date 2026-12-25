@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { copyToClipboard } from "@/lib/utils"
 import {
   buildInstallCommand,
   decodeAgentToken,
@@ -47,7 +48,7 @@ export function TokenDialog({ issued, onClose }: TokenDialogProps) {
   }, [issued, token])
 
   async function copyValue(kind: "token" | "command", text: string) {
-    await navigator.clipboard.writeText(text)
+    if (!(await copyToClipboard(text))) return
     setCopiedField(kind)
     setTimeout(() => setCopiedField(null), 1500)
   }

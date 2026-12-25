@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import { Ban, Check, Copy, RotateCcw, Terminal } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
+import { copyToClipboard } from "@/lib/utils"
 import { formatDuration, formatRelativeTime } from "../format"
 import type { Release, TargetType } from "../types"
 import { ReleaseStatusBadge } from "./state-badge"
@@ -51,7 +52,7 @@ export function ReleasesPanel({
 
   async function handleCopyLogs() {
     if (!activeStep?.log_text) return
-    await navigator.clipboard.writeText(activeStep.log_text)
+    if (!(await copyToClipboard(activeStep.log_text))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
