@@ -126,8 +126,11 @@ export function ProjectSidebar({
                       <span className="flex min-w-0 items-center gap-1.5 font-mono">
                         <RuntimeIcon className="size-3.5 shrink-0" />
                         <span className="truncate">
-                          {target?.name ?? `target-${project.target_id}`}
-                          {project.target_type === "kubernetes"
+                          {project.target_id === null
+                            ? "No target"
+                            : (target?.name ?? `target-${project.target_id}`)}
+                          {project.target_id !== null &&
+                          project.target_type === "kubernetes"
                             ? `/${project.k8s_namespace}`
                             : ""}
                         </span>

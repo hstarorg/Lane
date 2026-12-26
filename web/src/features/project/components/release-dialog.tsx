@@ -75,7 +75,9 @@ export function ReleaseDialog({
             <dl className="grid grid-cols-2 gap-y-2">
               <dt className="text-muted-foreground">Target</dt>
               <dd className="font-mono text-foreground">
-                {target?.name ?? `target-${project.target_id}`}
+                {project.target_id === null
+                  ? "No target"
+                  : (target?.name ?? `target-${project.target_id}`)}
               </dd>
               {project.target_type === "kubernetes" ? (
                 <>
@@ -139,10 +141,12 @@ export function ReleaseDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={target !== undefined && !target.is_online}>
-              {target !== undefined && !target.is_online
-                ? "Target offline"
-                : actionVerb}
+            <Button type="submit" disabled={!target || !target.is_online}>
+              {!target
+                ? "No target"
+                : !target.is_online
+                  ? "Target offline"
+                  : actionVerb}
             </Button>
           </DialogFooter>
         </form>

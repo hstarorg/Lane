@@ -73,7 +73,7 @@ export interface Project {
   display_name: string
   description: string
   target_type: TargetType
-  target_id: number
+  target_id: number | null
   state: ProjectState
   manifest_yaml: string
   k8s_namespace: string

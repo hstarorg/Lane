@@ -95,6 +95,7 @@ export function TargetsView({
   const projectsByTarget = useMemo(() => {
     const map = new Map<number, TargetProjectRef[]>()
     for (const p of projects) {
+      if (p.target_id === null) continue
       const list = map.get(p.target_id)
       if (list) list.push(p)
       else map.set(p.target_id, [p])

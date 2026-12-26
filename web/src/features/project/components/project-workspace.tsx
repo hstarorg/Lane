@@ -95,7 +95,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     Record<string, string>
   >({})
   const [pendingSecretsRemove, setPendingSecretsRemove] = useState<string[]>([])
-  const [targetId, setTargetId] = useState<number>(project.target_id)
+  const [targetId, setTargetId] = useState<number | null>(project.target_id)
   const [namespace, setNamespace] = useState<string>(project.k8s_namespace)
 
   const [displayName, setDisplayName] = useState(project.display_name)
@@ -148,7 +148,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   async function persistConfiguration() {
     await updateProjectConfig(project.name, {
       manifest_yaml: manifest,
-      target_id: targetId,
+      target_id: targetId ?? undefined,
       k8s_namespace:
         project.target_type === "kubernetes"
           ? namespace.trim() || "default"
@@ -341,11 +341,13 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             <Button
               type="button"
               size="default"
-              disabled={configDirty || busy}
+              disabled={configDirty || busy || project.target_id === null}
               title={
                 configDirty
                   ? "Save or cancel unsaved changes first"
-                  : undefined
+                  : project.target_id === null
+                    ? "Select a delivery target in Configuration first"
+                    : undefined
               }
               onClick={() => setReleaseOpen(true)}
             >
@@ -545,13 +547,26 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       >
                         Target
                       </Label>
-                      <TargetSelect
-                        id="workspace-target"
-                        targets={compatibleTargets}
-                        value={targetId}
-                        onChange={setTargetId}
-                        className="h-9 w-full"
-                      />
+                      {compatibleTargets.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+                          No matching target yet.{" "}
+                          <Link
+                            to="/targets"
+                            className="font-medium text-foreground underline underline-offset-2"
+                          >
+                            Add a target
+                          </Link>{" "}
+                          to deploy this project.
+                        </p>
+                      ) : (
+                        <TargetSelect
+                          id="workspace-target"
+                          targets={compatibleTargets}
+                          value={targetId}
+                          onChange={setTargetId}
+                          className="h-9 w-full"
+                        />
+                      )}
                     </div>
 
                     {project.target_type === "kubernetes" ? (

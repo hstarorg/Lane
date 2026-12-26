@@ -22,7 +22,7 @@ type Project struct {
 	DisplayName      string            `bun:"display_name,notnull,default:''"`
 	Description      string            `bun:"description,notnull,default:''"`
 	TargetType       TargetType        `bun:"target_type,notnull"`
-	TargetID         int64             `bun:"target_id,notnull"`
+	TargetID         *int64            `bun:"target_id"`
 	State            ProjectState      `bun:"state,notnull,default:'inactive'"`
 	ManifestYAML     string            `bun:"manifest_yaml,notnull,default:''"`
 	K8sNamespace     string            `bun:"k8s_namespace,notnull,default:'default'"`

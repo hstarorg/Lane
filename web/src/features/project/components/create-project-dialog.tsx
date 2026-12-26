@@ -33,24 +33,26 @@ export function CreateProjectDialog({
   const [displayName, setDisplayName] = useState("")
   const [description, setDescription] = useState("")
   const [targetType, setTargetType] = useState<TargetType>("docker_compose")
-  const [targetId, setTargetId] = useState<number>(0)
+  const [targetId, setTargetId] = useState<number | null>(null)
   const [namespace, setNamespace] = useState("default")
   const [useStarter, setUseStarter] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   const compatibleTargets = targets.filter((t) => t.target_type === targetType)
-  const effectiveTargetId = compatibleTargets.some((t) => t.id === targetId)
+  const effectiveTargetId: number | null = compatibleTargets.some(
+    (t) => t.id === targetId,
+  )
     ? targetId
     : ((compatibleTargets.find((t) => t.mode === "local") ??
-        compatibleTargets[0])?.id ?? 0)
+        compatibleTargets[0])?.id ?? null)
 
   function handleTargetTypeChange(nextType: TargetType) {
     setTargetType(nextType)
     const preferred =
       targets.find((t) => t.target_type === nextType && t.mode === "local") ??
       targets.find((t) => t.target_type === nextType)
-    setTargetId(preferred?.id ?? 0)
+    setTargetId(preferred?.id ?? null)
   }
 
   function resetForm() {
@@ -58,7 +60,7 @@ export function CreateProjectDialog({
     setDescription("")
     setTargetType("docker_compose")
     const defaultTarget = targets.find((t) => t.target_type === "docker_compose")
-    setTargetId(defaultTarget?.id ?? 0)
+    setTargetId(defaultTarget?.id ?? null)
     setNamespace("default")
     setUseStarter(true)
     setError(null)
@@ -75,12 +77,6 @@ export function CreateProjectDialog({
     }
     if (cleanName.length > 80) {
       setError("Project name must be at most 80 characters.")
-      return
-    }
-    if (effectiveTargetId <= 0) {
-      setError(
-        "Add a matching delivery target first before creating this project.",
-      )
       return
     }
 
@@ -206,18 +202,23 @@ export function CreateProjectDialog({
             )}
           >
             <div className="space-y-1.5">
-              <Label htmlFor="project-target">Delivery target</Label>
+              <Label htmlFor="project-target">
+                Delivery target{" "}
+                <span className="font-normal text-muted-foreground">
+                  (optional)
+                </span>
+              </Label>
               {compatibleTargets.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                  No matching target available yet.{" "}
+                  No matching target yet. You can create now and{" "}
                   <Link
                     to="/targets"
                     onClick={() => onOpenChange(false)}
                     className="font-medium text-foreground underline underline-offset-2"
                   >
-                    Add a target
+                    add a target
                   </Link>{" "}
-                  first.
+                  later.
                 </p>
               ) : (
                 <TargetSelect
@@ -280,10 +281,7 @@ export function CreateProjectDialog({
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={submitting || compatibleTargets.length === 0}
-            >
+            <Button type="submit" disabled={submitting}>
               {submitting ? "Creating..." : "Create project"}
             </Button>
           </DialogFooter>

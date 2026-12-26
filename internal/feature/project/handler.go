@@ -41,7 +41,11 @@ func handleCreate(svc *Service) echo.HandlerFunc {
 		if err != nil {
 			return err
 		}
-		slog.Info("project created", "event", "project.created", "project", view.Name, "target_id", view.TargetID)
+		var targetID any
+		if view.TargetID != nil {
+			targetID = *view.TargetID
+		}
+		slog.Info("project created", "event", "project.created", "project", view.Name, "target_id", targetID)
 		return c.JSON(http.StatusCreated, map[string]any{"project": view})
 	}
 }

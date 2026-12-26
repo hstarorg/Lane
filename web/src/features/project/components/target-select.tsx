@@ -12,7 +12,7 @@ import type { TargetSummary } from "../types"
 interface TargetSelectProps {
   id?: string
   targets: TargetSummary[]
-  value: number
+  value: number | null
   onChange: (targetId: number) => void
   size?: "sm" | "default"
   className?: string
@@ -30,7 +30,7 @@ export function TargetSelect({
 
   return (
     <Select
-      value={String(value)}
+      value={value === null ? null : String(value)}
       onValueChange={(next) => {
         if (next) onChange(Number(next))
       }}

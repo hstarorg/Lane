@@ -29,7 +29,7 @@ export interface TargetProjectRef {
   name: string
   display_name: string
   state: "inactive" | "running" | "stopped"
-  target_id: number
+  target_id: number | null
   k8s_namespace: string
 }
 

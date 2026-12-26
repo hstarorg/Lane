@@ -65,7 +65,7 @@ export async function createProjectApi(input: {
   display_name: string
   description: string
   target_type: TargetType
-  target_id: number
+  target_id: number | null
   k8s_namespace: string
   manifest_yaml: string
 }): Promise<Project> {

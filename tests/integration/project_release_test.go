@@ -212,3 +212,104 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 		t.Fatalf("DELETE inactive project = %d, want 204", rec.Code)
 	}
 }
+
+func TestCreateProjectWithoutTarget(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("integration-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	execStub := &stubExecutor{}
+	logStream := release.NewLiveLogStream()
+
+	srv := server.New(database, nil, "test-no-target")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, hub)
+	projectSvc := project.NewService(database, secretKey, locker, hub, execStub, execStub)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, execStub, execStub, logStream)
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	// Create a Kubernetes project with no target assigned (target_id omitted / null).
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
+		"display_name":  "Pending K8s App",
+		"target_type":   "kubernetes",
+		"k8s_namespace": "prod",
+		"manifest_yaml": "apiVersion: v1\nkind: ConfigMap\n",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /projects without target = %d %s", rec.Code, rec.Body.String())
+	}
+	var projResp struct {
+		Project project.ProjectView `json:"project"`
+	}
+	decodeJSON(t, rec, &projResp)
+	if projResp.Project.TargetID != nil {
+		t.Fatalf("expected target_id nil, got %v", *projResp.Project.TargetID)
+	}
+	projectID := projResp.Project.Name
+
+	// Updating manifest while unassigned succeeds and keeps target_id nil.
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projectID, map[string]any{
+		"manifest_yaml": "apiVersion: v1\nkind: Namespace\n",
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH unassigned project = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &projResp)
+	if projResp.Project.TargetID != nil {
+		t.Fatalf("expected target_id still nil after patch, got %v", *projResp.Project.TargetID)
+	}
+
+	// Triggering a release without a target must return 409 Conflict.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/releases", map[string]string{
+		"version": "1.0.0",
+	}, cookie, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST /releases without target = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+
+	// Add a matching target later, assign it, and verify target_id is saved.
+	now := time.Now().UTC()
+	k8sTarget := &db.Target{
+		Name:       "local-k8s",
+		TargetType: db.TargetTypeKubernetes,
+		Mode:       db.TargetModeLocal,
+		LastSeenAt: &now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if _, err := database.NewInsert().Model(k8sTarget).Exec(ctx); err != nil {
+		t.Fatalf("insert k8s target: %v", err)
+	}
+
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projectID, map[string]any{
+		"target_id": k8sTarget.ID,
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH assign target = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &projResp)
+	if projResp.Project.TargetID == nil || *projResp.Project.TargetID != k8sTarget.ID {
+		t.Fatalf("expected target_id=%d, got %v", k8sTarget.ID, projResp.Project.TargetID)
+	}
+}

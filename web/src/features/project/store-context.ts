@@ -6,7 +6,7 @@ export interface CreateProjectInput {
   display_name: string
   description: string
   target_type: TargetType
-  target_id: number
+  target_id: number | null
   k8s_namespace: string
   use_starter_template: boolean
 }
@@ -26,7 +26,7 @@ export interface ProjectStoreValue {
   refresh: () => Promise<void>
   loadProjectReleases: (projectName: string) => Promise<void>
   getProjectByName: (name: string) => Project | undefined
-  getTargetById: (id: number) => TargetSummary | undefined
+  getTargetById: (id: number | null) => TargetSummary | undefined
   getProjectReleases: (projectId: number) => Release[]
   getCurrentRelease: (project: Project) => Release | undefined
   createProject: (input: CreateProjectInput) => Promise<Project>

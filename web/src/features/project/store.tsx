@@ -232,7 +232,8 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   )
 
   const getTargetById = useCallback(
-    (id: number) => targets.find((t) => t.id === id),
+    (id: number | null) =>
+      id === null ? undefined : targets.find((t) => t.id === id),
     [targets],
   )
 

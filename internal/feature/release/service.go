@@ -200,10 +200,13 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 		return ReleaseView{}, db.WrapErr(err)
 	}
 
+	if projectRow.TargetID == nil {
+		return ReleaseView{}, errs.Conflict("select a delivery target before deploying this project")
+	}
 	targetRow := new(db.Target)
 	if err := s.db.NewSelect().
 		Model(targetRow).
-		Where("id = ? AND deleted_at IS NULL", projectRow.TargetID).
+		Where("id = ? AND deleted_at IS NULL", *projectRow.TargetID).
 		Scan(ctx); err != nil {
 		return ReleaseView{}, db.WrapErr(err)
 	}

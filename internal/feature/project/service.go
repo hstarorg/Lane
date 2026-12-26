@@ -28,7 +28,7 @@ type ProjectView struct {
 	DisplayName      string            `json:"display_name"`
 	Description      string            `json:"description"`
 	TargetType       db.TargetType     `json:"target_type"`
-	TargetID         int64             `json:"target_id"`
+	TargetID         *int64            `json:"target_id"`
 	State            db.ProjectState   `json:"state"`
 	ManifestYAML     string            `json:"manifest_yaml"`
 	K8sNamespace     string            `json:"k8s_namespace"`
@@ -44,7 +44,7 @@ type CreateInput struct {
 	DisplayName  string        `json:"display_name"`
 	Description  string        `json:"description"`
 	TargetType   db.TargetType `json:"target_type"`
-	TargetID     int64         `json:"target_id"`
+	TargetID     *int64        `json:"target_id"`
 	K8sNamespace string        `json:"k8s_namespace"`
 	ManifestYAML string        `json:"manifest_yaml"`
 }
@@ -135,12 +135,20 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, erro
 		return ProjectView{}, errs.BadRequest("target_type must be docker_compose or kubernetes")
 	}
 
-	targetRow, err := s.findActiveTarget(ctx, in.TargetID)
-	if err != nil {
-		return ProjectView{}, err
-	}
-	if targetRow.TargetType != in.TargetType {
-		return ProjectView{}, errs.BadRequest("selected target does not match project target_type")
+	var targetID *int64
+	if in.TargetID != nil && *in.TargetID != 0 {
+		if *in.TargetID < 0 {
+			return ProjectView{}, errs.BadRequest("invalid target_id")
+		}
+		targetRow, err := s.findActiveTarget(ctx, *in.TargetID)
+		if err != nil {
+			return ProjectView{}, err
+		}
+		if targetRow.TargetType != in.TargetType {
+			return ProjectView{}, errs.BadRequest("selected target does not match project target_type")
+		}
+		tid := targetRow.ID
+		targetID = &tid
 	}
 
 	ns := "default"
@@ -165,7 +173,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, erro
 			DisplayName:  display,
 			Description:  strings.TrimSpace(in.Description),
 			TargetType:   in.TargetType,
-			TargetID:     targetRow.ID,
+			TargetID:     targetID,
 			State:        db.ProjectStateInactive,
 			ManifestYAML: in.ManifestYAML,
 			K8sNamespace: ns,
@@ -205,15 +213,21 @@ func (s *Service) Update(ctx context.Context, name string, in UpdateInput) (Proj
 	if in.Description != nil {
 		row.Description = strings.TrimSpace(*in.Description)
 	}
-	if in.TargetID != nil && *in.TargetID != row.TargetID {
-		targetRow, err := s.findActiveTarget(ctx, *in.TargetID)
-		if err != nil {
-			return ProjectView{}, err
+	if in.TargetID != nil {
+		if *in.TargetID <= 0 {
+			return ProjectView{}, errs.BadRequest("invalid target_id")
 		}
-		if targetRow.TargetType != row.TargetType {
-			return ProjectView{}, errs.BadRequest("target must have the same orchestration type as the project")
+		if row.TargetID == nil || *in.TargetID != *row.TargetID {
+			targetRow, err := s.findActiveTarget(ctx, *in.TargetID)
+			if err != nil {
+				return ProjectView{}, err
+			}
+			if targetRow.TargetType != row.TargetType {
+				return ProjectView{}, errs.BadRequest("target must have the same orchestration type as the project")
+			}
+			tid := targetRow.ID
+			row.TargetID = &tid
 		}
-		row.TargetID = targetRow.ID
 	}
 	if in.K8sNamespace != nil && row.TargetType == db.TargetTypeKubernetes {
 		ns := strings.TrimSpace(*in.K8sNamespace)
@@ -299,7 +313,10 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 	}
 	defer unlock()
 
-	targetRow, err := s.findActiveTarget(ctx, row.TargetID)
+	if row.TargetID == nil {
+		return ProjectView{}, errs.Conflict("project has no delivery target assigned")
+	}
+	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
 	if err != nil {
 		return ProjectView{}, err
 	}
