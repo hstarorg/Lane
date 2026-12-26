@@ -38,10 +38,11 @@ import { EnvSecretsPanel, type EnvRow } from "./env-secrets-panel"
 import { ManifestEditor } from "./manifest-editor"
 import { ReleaseDialog } from "./release-dialog"
 import { ReleasesPanel } from "./releases-panel"
+import { RuntimePanel } from "./runtime-panel"
 import { ProjectStateBadge } from "./state-badge"
 import { TargetSelect } from "./target-select"
 
-type WorkspaceTab = "config" | "releases" | "settings"
+type WorkspaceTab = "runtime" | "config" | "releases" | "settings"
 
 function envRecordToRows(env: Record<string, string>): EnvRow[] {
   return Object.entries(env).map(([key, value], idx) => ({
@@ -85,7 +86,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const releases = getProjectReleases(project.id)
   const currentRelease = getCurrentRelease(project)
 
-  const [tab, setTab] = useState<WorkspaceTab>("config")
+  const [tab, setTab] = useState<WorkspaceTab>(() =>
+    project.state === "inactive" ? "config" : "runtime",
+  )
   const [manifest, setManifest] = useState(project.manifest_yaml)
   const [envRows, setEnvRows] = useState<EnvRow[]>(() =>
     envRecordToRows(project.env_vars),
@@ -416,6 +419,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         >
           {(
             [
+              { id: "runtime", label: "Runtime" },
               { id: "config", label: "Configuration" },
               { id: "releases", label: `Releases (${releases.length})` },
               { id: "settings", label: "Settings" },
@@ -486,6 +490,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
       {/* Full-Height Workspace Body */}
       <div className="min-h-0 flex-1 overflow-hidden">
+        {tab === "runtime" ? (
+          <RuntimePanel
+            projectName={project.name}
+            projectState={project.state}
+            targetType={project.target_type}
+          />
+        ) : null}
+
         {tab === "config" ? (
           <div className="flex h-full min-h-0 flex-col overflow-hidden">
             {configDirty ? (

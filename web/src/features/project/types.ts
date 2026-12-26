@@ -84,6 +84,23 @@ export interface Project {
   updated_at: string
 }
 
+export interface PortMapping {
+  host_ip?: string
+  published_port?: number
+  target_port: number
+  protocol: string
+}
+
+export interface ServiceRuntime {
+  name: string
+  container_name: string
+  image: string
+  state: string
+  health?: string
+  status_text: string
+  ports: PortMapping[]
+}
+
 export function formatTargetType(type: TargetType): string {
   return type === "docker_compose" ? "Docker Compose" : "Kubernetes"
 }

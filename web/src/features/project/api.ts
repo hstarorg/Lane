@@ -1,5 +1,11 @@
 import { apiFetch } from "@/lib/api"
-import type { Project, Release, TargetSummary, TargetType } from "./types"
+import type {
+  Project,
+  Release,
+  ServiceRuntime,
+  TargetSummary,
+  TargetType,
+} from "./types"
 
 export async function listTargets(
   signal?: AbortSignal,
@@ -158,4 +164,15 @@ export function cancelReleaseApi(releaseId: number): Promise<void> {
   return apiFetch<void>(`/api/v1/releases/${releaseId}/cancel`, {
     method: "POST",
   })
+}
+
+export async function getProjectRuntimeApi(
+  projectName: string,
+  signal?: AbortSignal,
+): Promise<ServiceRuntime[]> {
+  const res = await apiFetch<{ services: ServiceRuntime[] }>(
+    `/api/v1/projects/${encodeURIComponent(projectName)}/runtime`,
+    { signal },
+  )
+  return res.services
 }
