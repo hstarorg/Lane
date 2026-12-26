@@ -30,7 +30,7 @@ const dummyPasswordHash = "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA
 
 type Service struct {
 	db      *bun.DB
-	onKick  func(sessionID int64)
+	onKicks []func(sessionID int64)
 }
 
 func NewService(database *bun.DB) *Service {
@@ -40,15 +40,16 @@ func NewService(database *bun.DB) *Service {
 // SetSessionKickHook registers a callback invoked whenever a session is revoked
 // so live SSE streams tied to that session can be terminated immediately.
 func (s *Service) SetSessionKickHook(fn func(sessionID int64)) {
-	s.onKick = fn
+	if fn != nil {
+		s.onKicks = append(s.onKicks, fn)
+	}
 }
 
 func (s *Service) notifyKick(ids ...int64) {
-	if s.onKick == nil {
-		return
-	}
-	for _, id := range ids {
-		s.onKick(id)
+	for _, fn := range s.onKicks {
+		for _, id := range ids {
+			fn(id)
+		}
 	}
 }
 

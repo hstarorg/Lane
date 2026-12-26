@@ -106,6 +106,7 @@ func main() {
 		slog.Warn("probe local targets failed", "err", err)
 	}
 	projectSvc := project.NewService(database, secretKey, locker, hub, composeExec, k8sExec)
+	authSvc.SetSessionKickHook(projectSvc.KickSession)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, composeExec, k8sExec, logStream)
 	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {
 		slog.Warn("recover orphaned releases failed", "err", err)

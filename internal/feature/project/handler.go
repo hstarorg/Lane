@@ -1,8 +1,11 @@
 package project
 
 import (
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/hstarorg/lane/internal/errs"
 	"github.com/hstarorg/lane/internal/feature/auth"
@@ -17,6 +20,8 @@ func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot.GET("/:name", handleGet(svc))
 	prot.PATCH("/:name", handleUpdate(svc))
 	prot.POST("/:name/actions/:action", handleAction(svc))
+	prot.GET("/:name/runtime", handleInspectRuntime(svc))
+	prot.GET("/:name/logs/stream", handleStreamLogs(svc))
 	prot.DELETE("/:name", handleDelete(svc))
 }
 
@@ -101,5 +106,60 @@ func handleDelete(svc *Service) echo.HandlerFunc {
 		}
 		slog.Info("project deleted", "event", "project.deleted", "project", name)
 		return c.NoContent(http.StatusNoContent)
+	}
+}
+
+func handleInspectRuntime(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		services, err := svc.InspectRuntime(c.Request().Context(), c.Param("name"))
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, map[string]any{"services": services})
+	}
+}
+
+func handleStreamLogs(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		name := c.Param("name")
+		// Validate project exists before committing SSE headers.
+		if _, err := svc.GetByName(c.Request().Context(), name); err != nil {
+			return err
+		}
+
+		serviceName := c.QueryParam("service")
+		tail, _ := strconv.Atoi(c.QueryParam("tail"))
+		if tail <= 0 || tail > 2000 {
+			tail = 200
+		}
+
+		res := c.Response()
+		res.Header().Set("Content-Type", "text/event-stream")
+		res.Header().Set("Cache-Control", "no-cache")
+		res.Header().Set("Connection", "keep-alive")
+		res.Header().Set("X-Accel-Buffering", "no")
+		res.WriteHeader(http.StatusOK)
+
+		rc := http.NewResponseController(res)
+		writeSSE := func(eventName string, payload any) {
+			data, err := json.Marshal(payload)
+			if err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(res, "event: %s\ndata: %s\n\n", eventName, data)
+			_ = rc.Flush()
+		}
+
+		writeSSE("ready", map[string]string{"project": name, "service": serviceName})
+
+		session := auth.CurrentSession(c)
+		err := svc.StreamLogs(c.Request().Context(), session.ID, name, serviceName, tail, func(line string) {
+			writeSSE("log", map[string]string{"line": line})
+		})
+		if err != nil {
+			writeSSE("error", map[string]string{"message": err.Error()})
+		}
+		return nil
 	}
 }

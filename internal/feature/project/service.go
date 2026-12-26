@@ -3,11 +3,13 @@ package project
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hstarorg/lane/internal/crypto"
@@ -67,6 +69,10 @@ type Service struct {
 	hub         *provider.AgentHub
 	composeExec provider.Executor
 	k8sExec     provider.Executor
+
+	streamMu      sync.Mutex
+	nextStreamID  uint64
+	activeStreams map[int64]map[uint64]context.CancelFunc
 }
 
 func NewService(
@@ -78,12 +84,45 @@ func NewService(
 	k8sExec provider.Executor,
 ) *Service {
 	return &Service{
-		db:          database,
-		secretKey:   secretKey,
-		locker:      locker,
-		hub:         hub,
-		composeExec: composeExec,
-		k8sExec:     k8sExec,
+		db:            database,
+		secretKey:     secretKey,
+		locker:        locker,
+		hub:           hub,
+		composeExec:   composeExec,
+		k8sExec:       k8sExec,
+		activeStreams: make(map[int64]map[uint64]context.CancelFunc),
+	}
+}
+
+func (s *Service) KickSession(sessionID int64) {
+	s.streamMu.Lock()
+	cancels := s.activeStreams[sessionID]
+	delete(s.activeStreams, sessionID)
+	s.streamMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+func (s *Service) registerLogStream(sessionID int64, cancel context.CancelFunc) func() {
+	s.streamMu.Lock()
+	s.nextStreamID++
+	id := s.nextStreamID
+	if s.activeStreams[sessionID] == nil {
+		s.activeStreams[sessionID] = make(map[uint64]context.CancelFunc)
+	}
+	s.activeStreams[sessionID][id] = cancel
+	s.streamMu.Unlock()
+
+	return func() {
+		s.streamMu.Lock()
+		if group, ok := s.activeStreams[sessionID]; ok {
+			delete(group, id)
+			if len(group) == 0 {
+				delete(s.activeStreams, sessionID)
+			}
+		}
+		s.streamMu.Unlock()
 	}
 }
 
@@ -400,6 +439,156 @@ func (s *Service) Delete(ctx context.Context, name string) error {
 		Where("id = ? AND deleted_at IS NULL", row.ID).
 		Exec(ctx)
 	return err
+}
+
+func (s *Service) InspectRuntime(ctx context.Context, name string) ([]provider.ServiceRuntime, error) {
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if row.TargetID == nil {
+		return []provider.ServiceRuntime{}, nil
+	}
+	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	req := provider.ActionRequest{
+		ProjectName:  row.Name,
+		TargetType:   row.TargetType,
+		K8sNamespace: row.K8sNamespace,
+	}
+
+	if targetRow.Mode == db.TargetModeLocal {
+		execImpl := s.executorFor(row.TargetType)
+		if execImpl == nil {
+			return []provider.ServiceRuntime{}, nil
+		}
+		services, err := execImpl.InspectServices(ctx, req)
+		if err != nil {
+			return nil, fmt.Errorf("inspect runtime: %w", err)
+		}
+		if services == nil {
+			return []provider.ServiceRuntime{}, nil
+		}
+		return services, nil
+	}
+
+	doneCh := make(chan provider.AgentEvent, 1)
+	cmd := provider.AgentCommand{
+		ID:      fmt.Sprintf("inspect-%d-%d", row.ID, time.Now().UnixNano()),
+		Kind:    "inspect",
+		Payload: req,
+	}
+	if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
+		if ev.Done {
+			select {
+			case doneCh <- ev:
+			default:
+			}
+		}
+	}); err != nil {
+		return nil, err
+	}
+	select {
+	case ev := <-doneCh:
+		if ev.Error != "" {
+			return nil, errs.BadRequest(ev.Error)
+		}
+		var services []provider.ServiceRuntime
+		if len(ev.Data) > 0 {
+			if err := json.Unmarshal(ev.Data, &services); err != nil {
+				return nil, fmt.Errorf("decode remote services: %w", err)
+			}
+		}
+		if services == nil {
+			services = []provider.ServiceRuntime{}
+		}
+		return services, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(15 * time.Second):
+		return nil, errs.Conflict("timed out waiting for remote agent inspection")
+	}
+}
+
+func (s *Service) StreamLogs(
+	ctx context.Context,
+	sessionID int64,
+	name string,
+	serviceName string,
+	tail int,
+	onLine func(line string),
+) error {
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return err
+	}
+	if row.TargetID == nil {
+		return errs.Conflict("project has no delivery target assigned")
+	}
+	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
+	if err != nil {
+		return err
+	}
+	secrets, err := crypto.DecryptSecrets(s.secretKey, row.SecretsEncrypted)
+	if err != nil {
+		return fmt.Errorf("decrypt project secrets: %w", err)
+	}
+
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	unreg := s.registerLogStream(sessionID, cancel)
+	defer unreg()
+
+	req := provider.LogRequest{
+		ProjectName:  row.Name,
+		TargetType:   row.TargetType,
+		K8sNamespace: row.K8sNamespace,
+		Service:      strings.TrimSpace(serviceName),
+		Tail:         tail,
+		Secrets:      secrets,
+	}
+
+	if targetRow.Mode == db.TargetModeLocal {
+		execImpl := s.executorFor(row.TargetType)
+		if execImpl == nil {
+			return errs.BadRequest("no local executor configured for " + string(row.TargetType))
+		}
+		return execImpl.StreamLogs(streamCtx, req, onLine)
+	}
+
+	cmdID := fmt.Sprintf("logs-%d-%d", row.ID, time.Now().UnixNano())
+	doneCh := make(chan provider.AgentEvent, 1)
+	cmd := provider.AgentCommand{
+		ID:      cmdID,
+		Kind:    "logs",
+		Payload: req,
+	}
+	if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
+		if ev.LogLine != "" && onLine != nil {
+			onLine(provider.RedactSecrets(ev.LogLine, secrets))
+		}
+		if ev.Done {
+			select {
+			case doneCh <- ev:
+			default:
+			}
+		}
+	}); err != nil {
+		return err
+	}
+
+	select {
+	case ev := <-doneCh:
+		if ev.Error != "" {
+			return errs.BadRequest(ev.Error)
+		}
+		return nil
+	case <-streamCtx.Done():
+		s.hub.CancelCommand(cmdID)
+		return nil
+	}
 }
 
 func (s *Service) executorFor(t db.TargetType) provider.Executor {

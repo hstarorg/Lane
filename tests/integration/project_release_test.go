@@ -34,6 +34,27 @@ func (e *stubExecutor) RunAction(_ context.Context, _ provider.ActionRequest) er
 	return nil
 }
 
+func (e *stubExecutor) InspectServices(_ context.Context, req provider.ActionRequest) ([]provider.ServiceRuntime, error) {
+	return []provider.ServiceRuntime{
+		{
+			Name:          "app",
+			ContainerName: req.ProjectName + "-app-1",
+			Image:         "nginx:1.0.0",
+			State:         "running",
+			Health:        "healthy",
+			StatusText:    "Up 5 minutes (healthy)",
+			Ports: []provider.PortMapping{
+				{HostIP: "0.0.0.0", PublishedPort: 8080, TargetPort: 80, Protocol: "tcp"},
+			},
+		},
+	}, nil
+}
+
+func (e *stubExecutor) StreamLogs(_ context.Context, req provider.LogRequest, onLine func(string)) error {
+	onLine(provider.RedactSecrets("app-1 | ready with secret "+req.Secrets["API_SECRET"], req.Secrets))
+	return nil
+}
+
 func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 	ctx := context.Background()
 	database, err := db.Open(ctx, ":memory:")
@@ -162,6 +183,27 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 		if !strings.Contains(st.LogText, "***") {
 			t.Fatalf("expected redacted *** in step %s log: %s", st.StepKey, st.LogText)
 		}
+	}
+
+	// Project is now running -> inspect runtime services/ports & live SSE logs (with secret redaction).
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runtime = %d %s", rec.Code, rec.Body.String())
+	}
+	var runtimeResp struct {
+		Services []provider.ServiceRuntime `json:"services"`
+	}
+	decodeJSON(t, rec, &runtimeResp)
+	if len(runtimeResp.Services) != 1 || runtimeResp.Services[0].Name != "app" || len(runtimeResp.Services[0].Ports) != 1 || runtimeResp.Services[0].Ports[0].PublishedPort != 8080 {
+		t.Fatalf("unexpected runtime inspection: %+v", runtimeResp.Services)
+	}
+
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/logs/stream?service=app&tail=50", nil, cookie, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "event: log") {
+		t.Fatalf("GET /logs/stream = %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "super-secret-value-999") || !strings.Contains(rec.Body.String(), "***") {
+		t.Fatalf("expected redacted runtime logs, got %s", rec.Body.String())
 	}
 
 	// Project is now running -> delete must fail with 409.
