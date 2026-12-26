@@ -181,9 +181,10 @@ lane/
 │   │
 │   ├── provider/                   # [技术底座 4 - 驱动与隧道] 本机执行器、反向隧道与同项目执行互斥锁
 │   │   ├── provider.go             # Executor 接口（5 步 Release 执行、restart/stop/down 实例管控、项目级内存锁）
-│   │   ├── tunnel.go               # HTTP 长轮询 Agent 调度中心（Server Hub）与 -agent 客户端循环
-│   │   ├── compose/                # Docker Compose 整栈驱动 (docker compose -p <project> --remove-orphans)
-│   │   └── k8s/                    # Kubernetes 整栈驱动 (多文档 SSA + lane.io/project 标签与孤儿 Prune)
+│   │   ├── tunnel.go               # HTTP 长轮询 Agent 调度中心（Server Hub）
+│   │   ├── agent.go                # -agent 客户端长轮询循环、任务执行与批量事件上报
+│   │   ├── compose.go              # Docker Compose 整栈驱动 (docker compose -p <project> --remove-orphans)
+│   │   └── k8s.go                  # Kubernetes 整栈驱动 (多文档 SSA + lane.io/project 标签与孤儿 Prune)
 │   │
 │   ├── server/                     # [技术底座 5 - 引擎] 纯 HTTP 引擎与 SPA 托管外壳（零 feature/* 导入！）
 │   │   ├── server.go               # Echo 实例、边界限流/超时、探针、暴露 /api/v1 路由组

@@ -25,9 +25,13 @@ import (
 var version = "dev"
 
 type Config struct {
-	Addr string
-	Env  string
-	DB   string
+	Addr         string
+	Env          string
+	DB           string
+	Agent        bool
+	AgentToken   string
+	AgentServer  string
+	AgentWorkDir string
 }
 
 func LoadConfig(args []string) (Config, error) {
@@ -36,6 +40,10 @@ func LoadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.Addr, "addr", envOr("LANE_ADDR", ":8080"), "HTTP listen address")
 	fs.StringVar(&cfg.Env, "env", envOr("LANE_ENV", "dev"), "Environment (dev|prod)")
 	fs.StringVar(&cfg.DB, "db", envOr("LANE_DB", "data/lane.db"), "PostgreSQL URL (postgres://...) or SQLite file path")
+	fs.BoolVar(&cfg.Agent, "agent", envBool("LANE_AGENT"), "Run as outbound remote execution agent")
+	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
+	fs.StringVar(&cfg.AgentServer, "server", os.Getenv("LANE_AGENT_SERVER"), "Optional control plane URL override for -agent")
+	fs.StringVar(&cfg.AgentWorkDir, "work-dir", os.Getenv("LANE_AGENT_WORK_DIR"), "Optional project workspace directory for -agent")
 	return cfg, fs.Parse(args)
 }
 
@@ -53,6 +61,19 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if cfg.Agent {
+		if err := provider.RunAgent(ctx, provider.AgentConfig{
+			Token:     cfg.AgentToken,
+			ServerURL: cfg.AgentServer,
+			WorkDir:   cfg.AgentWorkDir,
+			Version:   buildVersion(),
+		}); err != nil {
+			slog.Error("agent exited", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	database, err := db.Open(ctx, cfg.DB)
 	if err != nil {
@@ -120,6 +141,15 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
 }
 
 func dataDirFromDSN(dsn string) string {
