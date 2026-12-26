@@ -341,6 +341,94 @@ func (a *agentRunner) executeCommand(parentCtx context.Context, cmd wireCommand)
 		}
 		a.reportFinal(parentCtx, finalEv)
 
+	case "inspect":
+		var req ActionRequest
+		if err := json.Unmarshal(cmd.Payload, &req); err != nil {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "invalid inspect payload: " + err.Error(),
+				Done:      true,
+			})
+			return
+		}
+		services, err := a.executorFor(req.TargetType).InspectServices(cmdCtx, req)
+		finalEv := AgentEvent{
+			CommandID: cmd.ID,
+			Done:      true,
+		}
+		if err != nil {
+			finalEv.Error = err.Error()
+		} else {
+			raw, _ := json.Marshal(services)
+			finalEv.Data = raw
+		}
+		a.reportFinal(parentCtx, finalEv)
+
+	case "logs":
+		var req LogRequest
+		if err := json.Unmarshal(cmd.Payload, &req); err != nil {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "invalid logs payload: " + err.Error(),
+				Done:      true,
+			})
+			return
+		}
+		var (
+			mu      sync.Mutex
+			pending []AgentEvent
+		)
+		flushBatch := func() {
+			mu.Lock()
+			batch := pending
+			pending = nil
+			mu.Unlock()
+			if len(batch) == 0 {
+				// Heartbeat empty batch to detect browser cancel promptly.
+				batch = []AgentEvent{{CommandID: cmd.ID}}
+			}
+			if canceled, err := a.postEvents(parentCtx, batch); err == nil && canceled {
+				cancelCmd()
+			}
+		}
+		stopLoop := make(chan struct{})
+		loopDone := make(chan struct{})
+		go func() {
+			defer close(loopDone)
+			ticker := time.NewTicker(400 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopLoop:
+					flushBatch()
+					return
+				case <-ticker.C:
+					flushBatch()
+				}
+			}
+		}()
+
+		err := a.executorFor(req.TargetType).StreamLogs(cmdCtx, req, func(line string) {
+			mu.Lock()
+			pending = append(pending, AgentEvent{
+				CommandID: cmd.ID,
+				LogLine:   line,
+			})
+			shouldFlush := len(pending) >= 32
+			mu.Unlock()
+			if shouldFlush {
+				flushBatch()
+			}
+		})
+		close(stopLoop)
+		<-loopDone
+
+		finalEv := AgentEvent{CommandID: cmd.ID, Done: true}
+		if err != nil && cmdCtx.Err() == nil {
+			finalEv.Error = err.Error()
+		}
+		a.reportFinal(parentCtx, finalEv)
+
 	default:
 		a.reportFinal(parentCtx, AgentEvent{
 			CommandID: cmd.ID,

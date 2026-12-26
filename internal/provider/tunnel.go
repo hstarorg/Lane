@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -20,12 +21,13 @@ type AgentCommand struct {
 }
 
 type AgentEvent struct {
-	CommandID string `json:"command_id"`
-	StepKey   string `json:"step_key,omitempty"`
-	Status    string `json:"status,omitempty"`
-	LogLine   string `json:"log_line,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Done      bool   `json:"done,omitempty"`
+	CommandID string          `json:"command_id"`
+	StepKey   string          `json:"step_key,omitempty"`
+	Status    string          `json:"status,omitempty"`
+	LogLine   string          `json:"log_line,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	Done      bool            `json:"done,omitempty"`
 }
 
 type agentSession struct {

@@ -45,10 +45,38 @@ type ActionRequest struct {
 	Action       RuntimeAction `json:"action"`
 }
 
-// Executor executes release steps and runtime actions against a concrete target runtime.
+type LogRequest struct {
+	ProjectName  string            `json:"project_name"`
+	TargetType   db.TargetType     `json:"target_type"`
+	K8sNamespace string            `json:"k8s_namespace"`
+	Service      string            `json:"service"`
+	Tail         int               `json:"tail"`
+	Secrets      map[string]string `json:"-"`
+}
+
+type PortMapping struct {
+	HostIP        string `json:"host_ip,omitempty"`
+	PublishedPort int    `json:"published_port,omitempty"`
+	TargetPort    int    `json:"target_port"`
+	Protocol      string `json:"protocol"`
+}
+
+type ServiceRuntime struct {
+	Name          string        `json:"name"`
+	ContainerName string        `json:"container_name"`
+	Image         string        `json:"image"`
+	State         string        `json:"state"`
+	Health        string        `json:"health,omitempty"`
+	StatusText    string        `json:"status_text"`
+	Ports         []PortMapping `json:"ports"`
+}
+
+// Executor executes release steps, runtime actions, inspection, and log streaming against a concrete target runtime.
 type Executor interface {
 	RunStep(ctx context.Context, req ReleaseRequest, stepKey string, onLog func(string)) error
 	RunAction(ctx context.Context, req ActionRequest) error
+	InspectServices(ctx context.Context, req ActionRequest) ([]ServiceRuntime, error)
+	StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error
 }
 
 // ProjectLocker prevents concurrent releases or runtime actions on the same project.

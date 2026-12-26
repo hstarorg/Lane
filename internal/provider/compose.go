@@ -2,7 +2,9 @@ package provider
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -102,6 +104,150 @@ func (e *ComposeExecutor) RunAction(ctx context.Context, req ActionRequest) erro
 		return fmt.Errorf("docker %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
 	}
 	return nil
+}
+
+type composePSItem struct {
+	Name       string `json:"Name"`
+	Service    string `json:"Service"`
+	Image      string `json:"Image"`
+	State      string `json:"State"`
+	Health     string `json:"Health"`
+	Status     string `json:"Status"`
+	Publishers []struct {
+		URL           string `json:"URL"`
+		TargetPort    int    `json:"TargetPort"`
+		PublishedPort int    `json:"PublishedPort"`
+		Protocol      string `json:"Protocol"`
+	} `json:"Publishers"`
+}
+
+func (e *ComposeExecutor) InspectServices(ctx context.Context, req ActionRequest) ([]ServiceRuntime, error) {
+	dir := e.projectDir(req.ProjectName)
+	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", req.ProjectName, "ps", "--all", "--format", "json")
+	if _, err := os.Stat(dir); err == nil {
+		cmd.Dir = dir
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		// No containers / compose project not created yet should return empty list cleanly.
+		msg := strings.ToLower(string(out))
+		if strings.Contains(msg, "no configuration file") || strings.Contains(msg, "no such") {
+			return []ServiceRuntime{}, nil
+		}
+		return nil, fmt.Errorf("docker compose ps: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return ParseComposePSJSON(out)
+}
+
+// ParseComposePSJSON parses both JSON array (Compose <2.21) and NDJSON (Compose >=2.21 / v5) output.
+func ParseComposePSJSON(raw []byte) ([]ServiceRuntime, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return []ServiceRuntime{}, nil
+	}
+
+	var items []composePSItem
+	if trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, fmt.Errorf("parse compose ps json array: %w", err)
+		}
+	} else {
+		sc := bufio.NewScanner(bytes.NewReader(trimmed))
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 || line[0] != '{' {
+				continue
+			}
+			var item composePSItem
+			if err := json.Unmarshal(line, &item); err != nil {
+				return nil, fmt.Errorf("parse compose ps ndjson line: %w", err)
+			}
+			items = append(items, item)
+		}
+	}
+
+	out := make([]ServiceRuntime, 0, len(items))
+	for _, item := range items {
+		seenPorts := make(map[string]struct{})
+		ports := make([]PortMapping, 0, len(item.Publishers))
+		for _, p := range item.Publishers {
+			if p.TargetPort <= 0 && p.PublishedPort <= 0 {
+				continue
+			}
+			proto := p.Protocol
+			if proto == "" {
+				proto = "tcp"
+			}
+			key := fmt.Sprintf("%d:%d/%s", p.PublishedPort, p.TargetPort, proto)
+			if _, dup := seenPorts[key]; dup {
+				continue
+			}
+			seenPorts[key] = struct{}{}
+			ports = append(ports, PortMapping{
+				HostIP:        p.URL,
+				PublishedPort: p.PublishedPort,
+				TargetPort:    p.TargetPort,
+				Protocol:      proto,
+			})
+		}
+		sort.Slice(ports, func(i, j int) bool {
+			if ports[i].PublishedPort != ports[j].PublishedPort {
+				return ports[i].PublishedPort < ports[j].PublishedPort
+			}
+			return ports[i].TargetPort < ports[j].TargetPort
+		})
+		name := item.Service
+		if name == "" {
+			name = item.Name
+		}
+		out = append(out, ServiceRuntime{
+			Name:          name,
+			ContainerName: item.Name,
+			Image:         item.Image,
+			State:         strings.ToLower(item.State),
+			Health:        strings.ToLower(item.Health),
+			StatusText:    item.Status,
+			Ports:         ports,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].ContainerName < out[j].ContainerName
+	})
+	return out, nil
+}
+
+func (e *ComposeExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error {
+	dir := e.projectDir(req.ProjectName)
+	tail := req.Tail
+	if tail <= 0 || tail > 2000 {
+		tail = 200
+	}
+	args := []string{
+		"compose", "-p", req.ProjectName, "logs",
+		"--follow",
+		"--tail", strconv.Itoa(tail),
+		"--timestamps",
+		"--no-color",
+	}
+	if svc := strings.TrimSpace(req.Service); svc != "" {
+		args = append(args, svc)
+	}
+	err := e.runCmd(ctx, dirIfExists(dir), req.Secrets, onLine, "docker", args...)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func dirIfExists(dir string) string {
+	if _, err := os.Stat(dir); err == nil {
+		return dir
+	}
+	return ""
 }
 
 func (e *ComposeExecutor) runCmd(ctx context.Context, dir string, secrets map[string]string, onLog func(string), name string, args ...string) error {
