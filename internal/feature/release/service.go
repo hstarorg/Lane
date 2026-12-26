@@ -509,9 +509,9 @@ func (s *Service) runRemoteStep(
 	cmd := provider.AgentCommand{
 		ID:   cmdID,
 		Kind: "release_step",
-		Payload: map[string]any{
-			"step_key": stepKey,
-			"request":  req,
+		Payload: provider.ReleaseStepPayload{
+			StepKey: stepKey,
+			Request: req,
 		},
 	}
 	if err := s.hub.Enqueue(targetID, cmd, func(ev provider.AgentEvent) {

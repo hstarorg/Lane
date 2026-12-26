@@ -15,7 +15,7 @@ const (
 
 type AgentCommand struct {
 	ID      string `json:"id"`
-	Kind    string `json:"kind"` // "release" | "action"
+	Kind    string `json:"kind"` // "release_step" | "action"
 	Payload any    `json:"payload"`
 }
 
@@ -29,6 +29,7 @@ type AgentEvent struct {
 }
 
 type agentSession struct {
+	instanceID  string
 	expiresAt   time.Time
 	queue       []AgentCommand
 	waiterCh    chan AgentCommand
@@ -64,6 +65,34 @@ func (h *AgentHub) IsOnline(targetID int64) bool {
 		return false
 	}
 	return time.Now().Before(s.expiresAt) || s.waiterCh != nil
+}
+
+// Claim verifies that another live agent instance is not actively polling with the same token.
+func (h *AgentHub) Claim(targetID int64, instanceID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[targetID]
+	if s == nil {
+		s = &agentSession{instanceID: instanceID}
+		h.sessions[targetID] = s
+		return nil
+	}
+	if instanceID != "" && s.instanceID != "" && s.instanceID != instanceID && s.waiterCh != nil {
+		return errs.Conflict("another agent instance is already connected with this token")
+	}
+	if instanceID != "" {
+		s.instanceID = instanceID
+	}
+	return nil
+}
+
+// TouchLease extends the active session lease while an agent streams step events.
+func (h *AgentHub) TouchLease(targetID int64) {
+	h.mu.Lock()
+	if s, ok := h.sessions[targetID]; ok {
+		s.expiresAt = time.Now().Add(h.leaseTTL)
+	}
+	h.mu.Unlock()
 }
 
 // Poll refreshes the target's lease and blocks until a command arrives, Disconnect is called, or timeout expires.

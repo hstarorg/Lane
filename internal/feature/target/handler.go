@@ -1,8 +1,10 @@
 package target
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +36,10 @@ type targetTokenResponse struct {
 }
 
 type pollRequest struct {
-	AgentInfo *db.TargetAgentInfo `json:"agent_info"`
-	TimeoutMS int                 `json:"timeout_ms"`
+	InstanceID   string              `json:"instance_id"`
+	Capabilities []db.TargetType     `json:"capabilities"`
+	AgentInfo    *db.TargetAgentInfo `json:"agent_info"`
+	TimeoutMS    int                 `json:"timeout_ms"`
 }
 
 type eventsRequest struct {
@@ -147,6 +151,12 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 		}
 		var req pollRequest
 		_ = c.Bind(&req)
+		if req.Capabilities != nil && !slices.Contains(req.Capabilities, t.TargetType) {
+			return errs.BadRequest(fmt.Sprintf("agent capability mismatch: target %q requires %s", t.Name, t.TargetType))
+		}
+		if err := svc.Hub().Claim(t.ID, strings.TrimSpace(req.InstanceID)); err != nil {
+			return err
+		}
 		if err := svc.TouchAgent(c.Request().Context(), t, req.AgentInfo); err != nil {
 			return err
 		}
@@ -168,9 +178,11 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 func handleAgentEvents(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		secret := extractBearer(c.Request().Header.Get("Authorization"))
-		if _, err := svc.AuthenticateAgent(c.Request().Context(), secret); err != nil {
+		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
+		if err != nil {
 			return err
 		}
+		svc.Hub().TouchLease(t.ID)
 		var req eventsRequest
 		if err := c.Bind(&req); err != nil {
 			return errs.BadRequest("invalid JSON request body")

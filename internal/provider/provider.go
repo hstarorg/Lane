@@ -22,22 +22,27 @@ const (
 )
 
 type ReleaseRequest struct {
-	ProjectName  string
-	TargetType   db.TargetType
-	ReleaseID    int64
-	Seq          int64
-	Version      string
-	ManifestYAML string
-	K8sNamespace string
-	EnvVars      map[string]string
-	Secrets      map[string]string
+	ProjectName  string            `json:"project_name"`
+	TargetType   db.TargetType     `json:"target_type"`
+	ReleaseID    int64             `json:"release_id"`
+	Seq          int64             `json:"seq"`
+	Version      string            `json:"version"`
+	ManifestYAML string            `json:"manifest_yaml"`
+	K8sNamespace string            `json:"k8s_namespace"`
+	EnvVars      map[string]string `json:"env_vars"`
+	Secrets      map[string]string `json:"secrets"`
+}
+
+type ReleaseStepPayload struct {
+	StepKey string         `json:"step_key"`
+	Request ReleaseRequest `json:"request"`
 }
 
 type ActionRequest struct {
-	ProjectName  string
-	TargetType   db.TargetType
-	K8sNamespace string
-	Action       RuntimeAction
+	ProjectName  string        `json:"project_name"`
+	TargetType   db.TargetType `json:"target_type"`
+	K8sNamespace string        `json:"k8s_namespace"`
+	Action       RuntimeAction `json:"action"`
 }
 
 // Executor executes release steps and runtime actions against a concrete target runtime.
@@ -110,6 +115,52 @@ func DetectLocalK8s() (db.TargetAgentInfo, bool) {
 		RuntimeVersion: "Kubernetes (in-cluster)",
 		WorkDir:        "in-cluster",
 	}, true
+}
+
+func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (db.TargetAgentInfo, []db.TargetType) {
+	hostname, _ := os.Hostname()
+	info := db.TargetAgentInfo{
+		Hostname:     hostname,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		AgentVersion: agentVersion,
+		WorkDir:      workDir,
+	}
+	caps := make([]db.TargetType, 0, 2)
+	var runtimes []string
+
+	if dockerInfo, ok := DetectLocalDocker(ctx); ok {
+		caps = append(caps, db.TargetTypeDockerCompose)
+		runtimes = append(runtimes, dockerInfo.RuntimeVersion)
+	}
+
+	inCluster := false
+	if _, err := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); err == nil {
+		inCluster = true
+	}
+	if inCluster || hasKubectl(ctx) {
+		caps = append(caps, db.TargetTypeKubernetes)
+		if inCluster {
+			runtimes = append(runtimes, "Kubernetes (in-cluster)")
+			if len(caps) == 1 {
+				info.WorkDir = "in-cluster"
+			}
+		} else {
+			runtimes = append(runtimes, "Kubernetes (kubectl)")
+		}
+	}
+
+	info.RuntimeVersion = strings.Join(runtimes, " / ")
+	return info, caps
+}
+
+func hasKubectl(ctx context.Context) bool {
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(probeCtx, "kubectl", "version", "--client").Run() == nil
 }
 
 var varExprRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
