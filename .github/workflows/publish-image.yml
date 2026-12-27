@@ -35,7 +35,7 @@ jobs:
           provenance: false
           build-args: VERSION=${{ inputs.version }}
           tags: |
-            ghcr.io/${{ github.repository }}:${{ inputs.version }}
-            ${{ !contains(inputs.version, '-') && format('ghcr.io/{0}:latest', github.repository) || '' }}
+            ghcr.io/hstarorg/lane:${{ inputs.version }}
+            ${{ !contains(inputs.version, '-') && 'ghcr.io/hstarorg/lane:latest' || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
