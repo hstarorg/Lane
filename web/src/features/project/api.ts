@@ -109,7 +109,7 @@ export async function updateProjectApi(
 
 export async function runProjectActionApi(
   name: string,
-  action: "restart" | "stop" | "down",
+  action: "start" | "restart" | "stop" | "down",
 ): Promise<Project> {
   const res = await apiFetch<{ project: Project }>(
     `/api/v1/projects/${encodeURIComponent(name)}/actions/${action}`,
@@ -148,13 +148,16 @@ export async function listProjectReleasesApi(
 
 export async function createReleaseApi(
   projectName: string,
-  input: { version: string; note: string },
+  input: { version?: string; note?: string } = {},
 ): Promise<Release> {
   const res = await apiFetch<{ release: Release }>(
     `/api/v1/projects/${encodeURIComponent(projectName)}/releases`,
     {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        version: input.version ?? "",
+        note: input.note ?? "",
+      }),
     },
   )
   return res.release

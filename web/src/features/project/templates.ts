@@ -7,7 +7,7 @@ export function starterManifest(
   if (targetType === "docker_compose") {
     return `services:
   app:
-    image: nginx:\${VERSION:-1.27-alpine}
+    image: nginx:1.27-alpine
     restart: unless-stopped
     ports:
       - "8080:80"
@@ -37,7 +37,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: nginx:\${VERSION:-1.27-alpine}
+          image: nginx:1.27-alpine
           ports:
             - containerPort: 80
           envFrom:

@@ -24,6 +24,7 @@ export interface ProjectStoreValue {
   loading: boolean
   error: string | null
   refresh: () => Promise<void>
+  refreshTargets: () => Promise<void>
   loadProjectReleases: (projectName: string) => Promise<void>
   getProjectByName: (name: string) => Project | undefined
   getTargetById: (id: number | null) => TargetSummary | undefined
@@ -36,12 +37,12 @@ export interface ProjectStoreValue {
   ) => Promise<Project>
   triggerRelease: (
     projectName: string,
-    input: { version: string; note: string },
+    input?: { version?: string; note?: string },
   ) => Promise<Release>
   cancelRelease: (releaseId: number) => Promise<void>
   runRuntimeAction: (
     projectName: string,
-    action: "restart" | "stop" | "down",
+    action: "start" | "restart" | "stop" | "down",
   ) => Promise<Project>
   deleteProject: (projectName: string) => Promise<void>
   createTarget: (

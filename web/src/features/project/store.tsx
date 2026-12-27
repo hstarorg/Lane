@@ -88,6 +88,11 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const refreshTargets = useCallback(async () => {
+    const nextTargets = await listTargets()
+    setTargets(nextTargets)
+  }, [])
+
   useEffect(() => {
     const controller = new AbortController()
     Promise.all([
@@ -288,7 +293,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   const triggerRelease = useCallback(
     async (
       projectName: string,
-      input: { version: string; note: string },
+      input: { version?: string; note?: string } = {},
     ): Promise<Release> => {
       const created = await createReleaseApi(projectName, input)
       setReleases((prev) => mergeReleases(prev, [created]))
@@ -313,7 +318,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   const runRuntimeAction = useCallback(
     async (
       projectName: string,
-      action: "restart" | "stop" | "down",
+      action: "start" | "restart" | "stop" | "down",
     ): Promise<Project> => {
       const updated = await runProjectActionApi(projectName, action)
       setProjects((prev) =>
@@ -378,6 +383,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       refresh: () => refresh(),
+      refreshTargets,
       loadProjectReleases,
       getProjectByName,
       getTargetById,
@@ -401,6 +407,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       refresh,
+      refreshTargets,
       loadProjectReleases,
       getProjectByName,
       getTargetById,

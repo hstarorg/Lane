@@ -190,8 +190,7 @@ export function CreateProjectDialog({
               })}
             </div>
             <p className="text-xs text-muted-foreground">
-              Orchestration type is fixed after creation to keep release
-              snapshots consistent.
+              Orchestration type is fixed after creation.
             </p>
           </div>
 

@@ -116,7 +116,7 @@ export function ProjectSidebar({
                       </div>
                       {hasUnpublished ? (
                         <span
-                          title="Unpublished changes"
+                          title="Unapplied changes"
                           className="size-1.5 shrink-0 rounded-full bg-amber-500"
                         />
                       ) : null}
@@ -134,9 +134,6 @@ export function ProjectSidebar({
                             ? `/${project.k8s_namespace}`
                             : ""}
                         </span>
-                      </span>
-                      <span className="shrink-0 font-mono">
-                        {activeRelease ? `#${activeRelease.seq}` : "—"}
                       </span>
                     </div>
                   </NavLink>

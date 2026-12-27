@@ -48,8 +48,8 @@ const RAIL_NODES = [
     detail: "Single compose.yaml or Kubernetes manifest",
   },
   {
-    name: "Release",
-    detail: "Immutable five-step deployment with live logs",
+    name: "Deploy",
+    detail: "One-click deployment with live logs and rollback history",
   },
   {
     name: "Target",
@@ -80,7 +80,7 @@ export function AuthShell({ mode, info, children }: AuthShellProps) {
           <div className="space-y-2.5">
             <h2 className="text-2xl leading-snug font-semibold tracking-tight text-foreground">
               {mode === "setup"
-                ? "Prepare this server for its first release."
+                ? "Prepare this server for its first deployment."
                 : "Deploy projects to Docker Compose and Kubernetes."}
             </h2>
             <p className="text-sm leading-relaxed text-muted-foreground">

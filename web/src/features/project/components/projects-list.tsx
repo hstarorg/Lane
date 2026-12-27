@@ -55,7 +55,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
         items.push({
           id: `unpublished-${p.id}`,
           kind: "info",
-          text: `${p.display_name || p.name} has unpublished configuration changes`,
+          text: `${p.display_name || p.name} has unapplied configuration changes`,
           to: `/projects/${p.name}`,
         })
       }
@@ -85,8 +85,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           <div className="space-y-1">
             <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
             <p className="text-sm text-muted-foreground">
-              Select a project on the left to edit its manifest or trigger a
-              release.
+              Select a project on the left to edit its configuration or deploy.
             </p>
           </div>
           {projects.length === 0 ? (
@@ -158,11 +157,11 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
 
         <section className="space-y-2.5">
           <h2 className="text-sm font-medium text-muted-foreground">
-            Recent releases
+            Recent deployments
           </h2>
           {recentReleases.length === 0 ? (
             <p className="border-t border-border py-6 text-sm text-muted-foreground">
-              No releases yet. Open a project to deploy your first version.
+              No deployments yet. Open a project to deploy your first stack.
             </p>
           ) : (
             <ul className="divide-y divide-border border-y border-border">
@@ -175,9 +174,6 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                     <div className="min-w-0">
                       <span className="font-medium text-foreground group-hover:underline">
                         {project!.display_name || project!.name}
-                      </span>
-                      <span className="ml-2 font-mono text-xs text-muted-foreground">
-                        #{release.seq} · {release.version}
                       </span>
                     </div>
                     <span className="truncate font-mono text-xs text-muted-foreground">
