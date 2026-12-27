@@ -6,10 +6,18 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"syscall"
 
+	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
+	"github.com/hstarorg/lane/internal/feature/auth"
+	"github.com/hstarorg/lane/internal/feature/project"
+	"github.com/hstarorg/lane/internal/feature/release"
+	"github.com/hstarorg/lane/internal/feature/target"
+	"github.com/hstarorg/lane/internal/provider"
 	"github.com/hstarorg/lane/internal/server"
 	"github.com/hstarorg/lane/web"
 )
@@ -17,9 +25,13 @@ import (
 var version = "dev"
 
 type Config struct {
-	Addr string
-	Env  string
-	DB   string
+	Addr         string
+	Env          string
+	DB           string
+	Agent        bool
+	AgentToken   string
+	AgentServer  string
+	AgentWorkDir string
 }
 
 func LoadConfig(args []string) (Config, error) {
@@ -28,6 +40,10 @@ func LoadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.Addr, "addr", envOr("LANE_ADDR", ":8080"), "HTTP listen address")
 	fs.StringVar(&cfg.Env, "env", envOr("LANE_ENV", "dev"), "Environment (dev|prod)")
 	fs.StringVar(&cfg.DB, "db", envOr("LANE_DB", "data/lane.db"), "PostgreSQL URL (postgres://...) or SQLite file path")
+	fs.BoolVar(&cfg.Agent, "agent", envBool("LANE_AGENT"), "Run as outbound remote execution agent")
+	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
+	fs.StringVar(&cfg.AgentServer, "server", os.Getenv("LANE_AGENT_SERVER"), "Optional control plane URL override for -agent")
+	fs.StringVar(&cfg.AgentWorkDir, "work-dir", os.Getenv("LANE_AGENT_WORK_DIR"), "Optional project workspace directory for -agent")
 	return cfg, fs.Parse(args)
 }
 
@@ -46,6 +62,19 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if cfg.Agent {
+		if err := provider.RunAgent(ctx, provider.AgentConfig{
+			Token:     cfg.AgentToken,
+			ServerURL: cfg.AgentServer,
+			WorkDir:   cfg.AgentWorkDir,
+			Version:   buildVersion(),
+		}); err != nil {
+			slog.Error("agent exited", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	database, err := db.Open(ctx, cfg.DB)
 	if err != nil {
 		slog.Error("open database", "err", err)
@@ -54,7 +83,40 @@ func main() {
 	// Flush SQLite WAL checkpoint after HTTP server finishes draining.
 	defer func() { _ = database.Close() }()
 
+	dataDir := dataDirFromDSN(cfg.DB)
+	secretKey, err := crypto.LoadOrCreateSecretKey(os.Getenv("LANE_SECRET_KEY"), filepath.Join(dataDir, ".lane.key"))
+	if err != nil {
+		slog.Error("load secret key", "err", err)
+		os.Exit(1)
+	}
+
 	srv := server.New(database, web.DistFS(), buildVersion())
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	composeExec := provider.NewComposeExecutor(filepath.Join(dataDir, "projects"))
+	k8sExec := provider.NewK8sExecutor()
+	logStream := release.NewLiveLogStream()
+	authSvc.SetSessionKickHook(logStream.KickSession)
+
+	targetSvc := target.NewService(database, hub)
+	if err := targetSvc.EnsureLocalTargets(ctx); err != nil {
+		slog.Warn("probe local targets failed", "err", err)
+	}
+	projectSvc := project.NewService(database, secretKey, locker, hub, composeExec, k8sExec)
+	authSvc.SetSessionKickHook(projectSvc.KickSession)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, composeExec, k8sExec, logStream)
+	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {
+		slog.Warn("recover orphaned releases failed", "err", err)
+	}
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
+
 	if err := server.Start(ctx, srv, cfg.Addr); err != nil {
 		slog.Error("server exited", "err", err)
 		os.Exit(1)
@@ -80,4 +142,25 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func dataDirFromDSN(dsn string) string {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") || dsn == ":memory:" {
+		return "data"
+	}
+	clean := strings.TrimPrefix(strings.SplitN(dsn, "?", 2)[0], "file:")
+	dir := filepath.Dir(clean)
+	if dir == "" || dir == "." {
+		return "data"
+	}
+	return dir
 }

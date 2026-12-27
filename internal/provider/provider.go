@@ -1,0 +1,220 @@
+package provider
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hstarorg/lane/internal/db"
+)
+
+type RuntimeAction string
+
+const (
+	ActionRestart RuntimeAction = "restart"
+	ActionStop    RuntimeAction = "stop"
+	ActionDown    RuntimeAction = "down"
+)
+
+type ReleaseRequest struct {
+	ProjectName  string            `json:"project_name"`
+	TargetType   db.TargetType     `json:"target_type"`
+	ReleaseID    int64             `json:"release_id"`
+	Seq          int64             `json:"seq"`
+	Version      string            `json:"version"`
+	ManifestYAML string            `json:"manifest_yaml"`
+	K8sNamespace string            `json:"k8s_namespace"`
+	EnvVars      map[string]string `json:"env_vars"`
+	Secrets      map[string]string `json:"secrets"`
+}
+
+type ReleaseStepPayload struct {
+	StepKey string         `json:"step_key"`
+	Request ReleaseRequest `json:"request"`
+}
+
+type ActionRequest struct {
+	ProjectName  string        `json:"project_name"`
+	TargetType   db.TargetType `json:"target_type"`
+	K8sNamespace string        `json:"k8s_namespace"`
+	Action       RuntimeAction `json:"action"`
+}
+
+type LogRequest struct {
+	ProjectName  string            `json:"project_name"`
+	TargetType   db.TargetType     `json:"target_type"`
+	K8sNamespace string            `json:"k8s_namespace"`
+	Service      string            `json:"service"`
+	Tail         int               `json:"tail"`
+	Secrets      map[string]string `json:"-"`
+}
+
+type PortMapping struct {
+	HostIP        string `json:"host_ip,omitempty"`
+	PublishedPort int    `json:"published_port,omitempty"`
+	TargetPort    int    `json:"target_port"`
+	Protocol      string `json:"protocol"`
+}
+
+type ServiceRuntime struct {
+	Name          string        `json:"name"`
+	ContainerName string        `json:"container_name"`
+	Image         string        `json:"image"`
+	State         string        `json:"state"`
+	Health        string        `json:"health,omitempty"`
+	StatusText    string        `json:"status_text"`
+	Ports         []PortMapping `json:"ports"`
+}
+
+// Executor executes release steps, runtime actions, inspection, and log streaming against a concrete target runtime.
+type Executor interface {
+	RunStep(ctx context.Context, req ReleaseRequest, stepKey string, onLog func(string)) error
+	RunAction(ctx context.Context, req ActionRequest) error
+	InspectServices(ctx context.Context, req ActionRequest) ([]ServiceRuntime, error)
+	StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error
+}
+
+// ProjectLocker prevents concurrent releases or runtime actions on the same project.
+type ProjectLocker struct {
+	mu     sync.Mutex
+	locked map[int64]struct{}
+}
+
+func NewProjectLocker() *ProjectLocker {
+	return &ProjectLocker{locked: make(map[int64]struct{})}
+}
+
+func (l *ProjectLocker) TryLock(projectID int64) (func(), bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, busy := l.locked[projectID]; busy {
+		return nil, false
+	}
+	l.locked[projectID] = struct{}{}
+	return func() {
+		l.mu.Lock()
+		delete(l.locked, projectID)
+		l.mu.Unlock()
+	}, true
+}
+
+func DetectLocalDocker(ctx context.Context) (db.TargetAgentInfo, bool) {
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	out, err := exec.CommandContext(probeCtx, "docker", "compose", "version", "--short").CombinedOutput()
+	if err != nil {
+		return db.TargetAgentInfo{}, false
+	}
+	composeVer := strings.TrimSpace(string(out))
+
+	infoOut, err := exec.CommandContext(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput()
+	if err != nil {
+		return db.TargetAgentInfo{}, false
+	}
+	dockerVer := strings.TrimSpace(string(infoOut))
+	hostname, _ := os.Hostname()
+
+	return db.TargetAgentInfo{
+		Hostname:       hostname,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		AgentVersion:   "built-in",
+		RuntimeVersion: "Docker " + dockerVer + " · Compose " + composeVer,
+		WorkDir:        "data/projects",
+	}, true
+}
+
+func DetectLocalK8s() (db.TargetAgentInfo, bool) {
+	if _, err := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); err != nil {
+		return db.TargetAgentInfo{}, false
+	}
+	hostname, _ := os.Hostname()
+	return db.TargetAgentInfo{
+		Hostname:       hostname,
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		AgentVersion:   "built-in",
+		RuntimeVersion: "Kubernetes (in-cluster)",
+		WorkDir:        "in-cluster",
+	}, true
+}
+
+func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (db.TargetAgentInfo, []db.TargetType) {
+	hostname, _ := os.Hostname()
+	info := db.TargetAgentInfo{
+		Hostname:     hostname,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		AgentVersion: agentVersion,
+		WorkDir:      workDir,
+	}
+	caps := make([]db.TargetType, 0, 2)
+	var runtimes []string
+
+	if dockerInfo, ok := DetectLocalDocker(ctx); ok {
+		caps = append(caps, db.TargetTypeDockerCompose)
+		runtimes = append(runtimes, dockerInfo.RuntimeVersion)
+	}
+
+	inCluster := false
+	if _, err := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); err == nil {
+		inCluster = true
+	}
+	if inCluster || hasKubectl(ctx) {
+		caps = append(caps, db.TargetTypeKubernetes)
+		if inCluster {
+			runtimes = append(runtimes, "Kubernetes (in-cluster)")
+			if len(caps) == 1 {
+				info.WorkDir = "in-cluster"
+			}
+		} else {
+			runtimes = append(runtimes, "Kubernetes (kubectl)")
+		}
+	}
+
+	info.RuntimeVersion = strings.Join(runtimes, " / ")
+	return info, caps
+}
+
+func hasKubectl(ctx context.Context) bool {
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return exec.CommandContext(probeCtx, "kubectl", "version", "--client").Run() == nil
+}
+
+var varExprRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+
+func RenderTemplateVars(input string, vars map[string]string) string {
+	return varExprRe.ReplaceAllStringFunc(input, func(match string) string {
+		sub := varExprRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		if val, ok := vars[sub[1]]; ok && val != "" {
+			return val
+		}
+		if len(sub) >= 3 && strings.Contains(match, ":-") {
+			return sub[2]
+		}
+		return match
+	})
+}
+
+func RedactSecrets(text string, secrets map[string]string) string {
+	out := text
+	for _, v := range secrets {
+		if len(v) >= 2 {
+			out = strings.ReplaceAll(out, v, "***")
+		}
+	}
+	return out
+}

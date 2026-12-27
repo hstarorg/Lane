@@ -1,15 +1,21 @@
-package server
+package integration_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/hstarorg/lane/internal/db"
+	"github.com/hstarorg/lane/internal/server"
+	"github.com/uptrace/bun"
 )
 
 func TestServerRoutesAndSPABoundaries(t *testing.T) {
@@ -25,7 +31,7 @@ func TestServerRoutesAndSPABoundaries(t *testing.T) {
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('lane');")},
 	}
 
-	srv := New(database, uiFS, "test-v1")
+	srv := server.New(database, uiFS, "test-v1")
 
 	t.Run("system endpoints", func(t *testing.T) {
 		for _, p := range []string{"/healthz", "/readyz"} {
@@ -113,14 +119,57 @@ func TestServerRoutesAndSPABoundaries(t *testing.T) {
 	})
 }
 
-func TestServerDevModeNilUIFS(t *testing.T) {
-	database, err := db.Open(context.Background(), ":memory:")
+func TestServerDevModeAndSQLitePersistence(t *testing.T) {
+	ctx := context.Background()
+	dbFile := filepath.Join(t.TempDir(), "nested", "lane.db")
+
+	database, err := db.Open(ctx, dbFile)
 	if err != nil {
-		t.Fatalf("open memory db: %v", err)
+		t.Fatalf("open sqlite file: %v", err)
 	}
 	defer func() { _ = database.Close() }()
 
-	srv := New(database, nil, "dev")
+	var fkEnabled int
+	if err := database.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&fkEnabled); err != nil || fkEnabled != 1 {
+		t.Fatalf("expected foreign_keys=1, got %d (err=%v)", fkEnabled, err)
+	}
+	var journalMode string
+	if err := database.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil || journalMode != "wal" {
+		t.Fatalf("expected journal_mode=wal, got %q (err=%v)", journalMode, err)
+	}
+	info, err := os.Stat(filepath.Dir(dbFile))
+	if err != nil || info.Mode().Perm()&0o007 != 0 {
+		t.Fatalf("expected restricted dir perms, got %v (err=%v)", info, err)
+	}
+
+	migrations := fstest.MapFS{
+		"99999_test.sql": &fstest.MapFile{
+			Data: []byte("-- +goose Up\nCREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n-- +goose Down\nDROP TABLE items;\n"),
+		},
+	}
+	if err := db.Migrate(ctx, database.DB, "sqlite3", migrations); err != nil {
+		t.Fatalf("goose migrate: %v", err)
+	}
+	errBoom := errors.New("rollback sentinel")
+	err = database.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		_, _ = tx.ExecContext(ctx, "INSERT INTO items (name) VALUES (?)", "rolled-back")
+		return errBoom
+	})
+	if !errors.Is(err, errBoom) {
+		t.Fatalf("expected rollback sentinel, got %v", err)
+	}
+	if err := database.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO items (name) VALUES (?)", "committed")
+		return err
+	}); err != nil {
+		t.Fatalf("commit tx: %v", err)
+	}
+	var count int
+	if err := database.QueryRowContext(ctx, "SELECT COUNT(*) FROM items").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("expected 1 row after rollback+commit, got %d (err=%v)", count, err)
+	}
+
+	srv := server.New(database, nil, "dev")
 	rec := doReq(srv, http.MethodGet, "/")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "5173") {
 		t.Fatalf("GET / in dev mode = %d %s", rec.Code, rec.Body.String())
