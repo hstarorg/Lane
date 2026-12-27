@@ -6,8 +6,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  CircleArrowUp,
   Clock,
-  CloudDownload,
   Info,
   LoaderCircle,
   Play,
@@ -631,7 +631,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   title={deployDisabledReason}
                   onClick={handleDeploy}
                 >
-                  <CloudDownload className="size-3.5" />
+                  <CircleArrowUp className="size-3.5" />
                   Update
                 </Button>
                 <Button
@@ -655,7 +655,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   title={deployDisabledReason}
                   onClick={handleDeploy}
                 >
-                  <CloudDownload className="size-3.5" />
+                  <CircleArrowUp className="size-3.5" />
                   Update
                 </Button>
                 <Button
