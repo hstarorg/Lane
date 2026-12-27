@@ -179,7 +179,7 @@ func ParseComposePSJSON(raw []byte) ([]ServiceRuntime, error) {
 			if proto == "" {
 				proto = "tcp"
 			}
-			key := fmt.Sprintf("%d:%d/%s", p.PublishedPort, p.TargetPort, proto)
+			key := fmt.Sprintf("%s:%d:%d/%s", p.URL, p.PublishedPort, p.TargetPort, proto)
 			if _, dup := seenPorts[key]; dup {
 				continue
 			}
@@ -195,7 +195,13 @@ func ParseComposePSJSON(raw []byte) ([]ServiceRuntime, error) {
 			if ports[i].PublishedPort != ports[j].PublishedPort {
 				return ports[i].PublishedPort < ports[j].PublishedPort
 			}
-			return ports[i].TargetPort < ports[j].TargetPort
+			if ports[i].TargetPort != ports[j].TargetPort {
+				return ports[i].TargetPort < ports[j].TargetPort
+			}
+			if ports[i].HostIP != ports[j].HostIP {
+				return ports[i].HostIP < ports[j].HostIP
+			}
+			return ports[i].Protocol < ports[j].Protocol
 		})
 		name := item.Service
 		if name == "" {

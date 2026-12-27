@@ -21,7 +21,12 @@ import {
 } from "@/components/ui/select"
 import { copyToClipboard } from "@/lib/utils"
 import { getProjectRuntimeApi } from "../api"
-import type { ProjectState, ServiceRuntime, TargetType } from "../types"
+import type {
+  PortMapping,
+  ProjectState,
+  ServiceRuntime,
+  TargetType,
+} from "../types"
 
 const MAX_LOG_LINES = 2000
 const ALL_SERVICES = "__all__"
@@ -49,6 +54,20 @@ function portLinkHref(publishedPort: number): string {
   return `${proto}//${window.location.hostname}:${publishedPort}`
 }
 
+function formatDockerPort(p: PortMapping): string {
+  const proto = p.protocol || "tcp"
+  if (!p.published_port) {
+    return `${p.target_port}/${proto}`
+  }
+  const host = p.host_ip
+    ? p.host_ip.includes(":") && !p.host_ip.startsWith("[")
+      ? `[${p.host_ip}]`
+      : p.host_ip
+    : ""
+  const target = p.target_port ? `->${p.target_port}/${proto}` : `/${proto}`
+  return `${host}:${p.published_port}${target}`
+}
+
 export function RuntimePanel({
   projectName,
   projectState,
@@ -64,9 +83,11 @@ export function RuntimePanel({
   const [streamError, setStreamError] = useState<string | null>(null)
   const [connected, setConnected] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [copiedPortKey, setCopiedPortKey] = useState<string | null>(null)
 
   const logBoxRef = useRef<HTMLPreElement>(null)
   const stickToBottomRef = useRef(true)
+  const copiedPortTimerRef = useRef<number | null>(null)
 
   const fetchRuntime = useCallback(
     async (signal?: AbortSignal) => {
@@ -202,11 +223,31 @@ export function RuntimePanel({
     stickToBottomRef.current = distFromBottom < 40
   }
 
+  useEffect(() => {
+    return () => {
+      if (copiedPortTimerRef.current !== null) {
+        window.clearTimeout(copiedPortTimerRef.current)
+      }
+    }
+  }, [])
+
   async function handleCopyLogs() {
     if (lines.length === 0) return
     if (!(await copyToClipboard(lines.join("\n")))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
+  }
+
+  async function handleCopyPort(key: string, text: string) {
+    if (!(await copyToClipboard(text))) return
+    setCopiedPortKey(key)
+    if (copiedPortTimerRef.current !== null) {
+      window.clearTimeout(copiedPortTimerRef.current)
+    }
+    copiedPortTimerRef.current = window.setTimeout(() => {
+      setCopiedPortKey(null)
+      copiedPortTimerRef.current = null
+    }, 1500)
   }
 
   const selectedLabel =
@@ -290,34 +331,52 @@ export function RuntimePanel({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {svc.ports.map((p) =>
-                      p.published_port ? (
-                        <a
-                          key={`${p.published_port}-${p.target_port}-${p.protocol}`}
-                          href={portLinkHref(p.published_port)}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={`Open ${portLinkHref(p.published_port)}`}
-                          className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground transition-colors hover:bg-muted"
-                        >
-                          <span>
-                            :{p.published_port}
-                            {p.target_port &&
-                            p.target_port !== p.published_port
-                              ? `→${p.target_port}`
-                              : ""}
-                          </span>
-                          <ExternalLink className="size-3 text-muted-foreground" />
-                        </a>
-                      ) : (
+                    {svc.ports.map((p) => {
+                      const label = formatDockerPort(p)
+                      const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
+                      const isCopied = copiedPortKey === portKey
+                      const canOpenLink =
+                        Boolean(p.published_port) && p.protocol !== "udp"
+                      return (
                         <span
-                          key={`int-${p.target_port}-${p.protocol}`}
-                          className="rounded-md border border-border/70 px-2 py-0.5 font-mono text-xs text-muted-foreground"
+                          key={portKey}
+                          className={cn(
+                            "inline-flex items-center overflow-hidden rounded-md border font-mono text-xs",
+                            p.published_port
+                              ? "border-border bg-muted/40 text-foreground"
+                              : "border-border/70 text-muted-foreground",
+                          )}
                         >
-                          {p.target_port}/{p.protocol}
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPort(portKey, label)}
+                            title={
+                              isCopied
+                                ? `Copied ${label}`
+                                : `Click to copy ${label}`
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1 px-2 py-0.5 transition-colors hover:bg-muted"
+                          >
+                            <span>{label}</span>
+                            {isCopied ? (
+                              <Check className="size-3 text-teal-600 dark:text-teal-400" />
+                            ) : null}
+                          </button>
+                          {canOpenLink && p.published_port ? (
+                            <a
+                              href={portLinkHref(p.published_port)}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={`Open ${portLinkHref(p.published_port)}`}
+                              title={`Open ${portLinkHref(p.published_port)}`}
+                              className="inline-flex items-center border-l border-border px-1.5 py-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            >
+                              <ExternalLink className="size-3" />
+                            </a>
+                          ) : null}
                         </span>
-                      ),
-                    )}
+                      )
+                    })}
 
                     <Button
                       type="button"
