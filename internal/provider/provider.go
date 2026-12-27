@@ -16,6 +16,7 @@ import (
 type RuntimeAction string
 
 const (
+	ActionStart   RuntimeAction = "start"
 	ActionRestart RuntimeAction = "restart"
 	ActionStop    RuntimeAction = "stop"
 	ActionDown    RuntimeAction = "down"

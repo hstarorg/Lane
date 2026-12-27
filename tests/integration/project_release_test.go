@@ -230,13 +230,14 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 		t.Fatalf("DELETE running project = %d, want 409", rec.Code)
 	}
 
-	// Runtime actions: restart -> stop -> down (none of them add releases).
+	// Runtime actions: restart -> stop -> start -> down (none of them add releases).
 	for _, tc := range []struct {
 		action string
 		want   db.ProjectState
 	}{
 		{"restart", db.ProjectStateRunning},
 		{"stop", db.ProjectStateStopped},
+		{"start", db.ProjectStateRunning},
 		{"down", db.ProjectStateInactive},
 	} {
 		rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/actions/"+tc.action, nil, cookie, nil)

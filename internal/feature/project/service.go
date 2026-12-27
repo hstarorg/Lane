@@ -339,8 +339,8 @@ func (s *Service) Update(ctx context.Context, name string, in UpdateInput) (Proj
 }
 
 func (s *Service) RunAction(ctx context.Context, name string, action provider.RuntimeAction) (ProjectView, error) {
-	if action != provider.ActionRestart && action != provider.ActionStop && action != provider.ActionDown {
-		return ProjectView{}, errs.BadRequest("action must be restart, stop, or down")
+	if action != provider.ActionStart && action != provider.ActionRestart && action != provider.ActionStop && action != provider.ActionDown {
+		return ProjectView{}, errs.BadRequest("action must be start, restart, stop, or down")
 	}
 
 	row, err := s.findActiveByName(ctx, name)
@@ -348,6 +348,13 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 		return ProjectView{}, err
 	}
 	switch action {
+	case provider.ActionStart:
+		if row.TargetType != db.TargetTypeDockerCompose {
+			return ProjectView{}, errs.BadRequest("start action is only supported for docker_compose; deploy to restore kubernetes replicas")
+		}
+		if row.State != db.ProjectStateStopped {
+			return ProjectView{}, errs.Conflict("project must be stopped to start")
+		}
 	case provider.ActionRestart, provider.ActionStop:
 		if row.State != db.ProjectStateRunning {
 			return ProjectView{}, errs.Conflict("project must be running to " + string(action))
@@ -417,7 +424,7 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 
 	now := time.Now().UTC()
 	switch action {
-	case provider.ActionRestart:
+	case provider.ActionStart, provider.ActionRestart:
 		row.State = db.ProjectStateRunning
 	case provider.ActionStop:
 		row.State = db.ProjectStateStopped

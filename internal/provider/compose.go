@@ -86,6 +86,8 @@ func (e *ComposeExecutor) RunAction(ctx context.Context, req ActionRequest) erro
 	dir := e.projectDir(req.ProjectName)
 	var args []string
 	switch req.Action {
+	case ActionStart:
+		args = []string{"compose", "-p", req.ProjectName, "start"}
 	case ActionRestart:
 		args = []string{"compose", "-p", req.ProjectName, "restart"}
 	case ActionStop:
