@@ -36,6 +36,21 @@ docker run -d \
 
 For Kubernetes, use the `kubectl apply` manifest generated in the UI (runs the same image with `args: ["-agent"]` and `LANE_AGENT_TOKEN`).
 
+### Private Registries
+
+Docker registry credentials live in `~/.docker/config.json` (not in `docker.sock`).
+
+- **Linux host** (after `docker login`): add `-v ~/.docker/config.json:/root/.docker/config.json:ro`.
+- **Docker Desktop / keychain `credsStore`** (macOS, etc.): credentials are stored in the host keychain and cannot be mounted directly; generate a container-readable config once and mount `/var/lib/lane/.docker` as `/root/.docker`:
+
+```sh
+docker run --rm -it --entrypoint /usr/local/bin/docker \
+  -v /var/lib/lane/.docker:/root/.docker \
+  ghcr.io/hstarorg/lane:latest login ghcr.io
+```
+
+Then start Lane with `-v /var/lib/lane/.docker:/root/.docker:ro`.
+
 ## Configuration
 
 | Variable | Default (Docker) | Description |
