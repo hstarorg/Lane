@@ -1,10 +1,19 @@
 import { useMemo, useState } from "react"
-import { Ban, Check, Copy, RotateCcw, Terminal } from "lucide-react"
+import {
+  Ban,
+  Check,
+  ChevronRight,
+  Copy,
+  LoaderCircle,
+  Minus,
+  RotateCcw,
+  X,
+} from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { copyToClipboard } from "@/lib/utils"
 import { formatDuration, formatRelativeTime } from "../format"
-import type { Release, TargetType } from "../types"
+import type { Release, ReleaseStep, StepStatus, TargetType } from "../types"
 import { ReleaseStatusBadge } from "./state-badge"
 
 interface ReleasesPanelProps {
@@ -14,6 +23,101 @@ interface ReleasesPanelProps {
   initialSelectedId?: number
   onLoadSnapshot: (release: Release) => void
   onCancelRelease?: (releaseId: number) => void
+}
+
+function StepNode({
+  status,
+  order,
+}: {
+  status: StepStatus
+  order: number
+}) {
+  switch (status) {
+    case "succeeded":
+      return (
+        <span
+          aria-label="Succeeded"
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-teal-600/30 bg-teal-600/12 text-teal-700 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300"
+        >
+          <Check className="size-3.5" strokeWidth={2.25} />
+        </span>
+      )
+    case "running":
+      return (
+        <span
+          aria-label="Running"
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-foreground/30 bg-foreground/8 text-foreground"
+        >
+          <LoaderCircle className="size-3.5 animate-spin" />
+        </span>
+      )
+    case "failed":
+      return (
+        <span
+          aria-label="Failed"
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-destructive/35 bg-destructive/10 text-destructive"
+        >
+          <X className="size-3.5" strokeWidth={2.25} />
+        </span>
+      )
+    case "canceled":
+      return (
+        <span
+          aria-label="Canceled"
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground"
+        >
+          <Ban className="size-3" />
+        </span>
+      )
+    case "skipped":
+      return (
+        <span
+          aria-label="Skipped"
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-background text-muted-foreground"
+        >
+          <Minus className="size-3" />
+        </span>
+      )
+    default:
+      return (
+        <span
+          aria-label="Pending"
+          className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-background font-mono text-xs text-muted-foreground"
+        >
+          {order}
+        </span>
+      )
+  }
+}
+
+function stepStatusLabel(status: StepStatus): string | null {
+  switch (status) {
+    case "running":
+      return "Running…"
+    case "failed":
+      return "Failed"
+    case "canceled":
+      return "Canceled"
+    case "skipped":
+      return "Skipped"
+    default:
+      return null
+  }
+}
+
+function emptyOutputMessage(status: StepStatus): string {
+  switch (status) {
+    case "pending":
+      return "Waiting for previous steps."
+    case "running":
+      return "Running…"
+    case "skipped":
+      return "Step skipped."
+    case "canceled":
+      return "Step canceled."
+    default:
+      return "No output recorded for this step."
+  }
 }
 
 export function ReleasesPanel({
@@ -27,8 +131,8 @@ export function ReleasesPanel({
   const [selectedId, setSelectedId] = useState<number | null>(
     () => initialSelectedId ?? releases[0]?.id ?? null,
   )
-  const [selectedStepOrder, setSelectedStepOrder] = useState<number>(1)
-  const [copied, setCopied] = useState(false)
+  const [toggledSteps, setToggledSteps] = useState<Record<string, boolean>>({})
+  const [copiedStepKey, setCopiedStepKey] = useState<string | null>(null)
 
   const activeRelease = useMemo(
     () =>
@@ -36,25 +140,18 @@ export function ReleasesPanel({
     [releases, selectedId],
   )
 
-  const activeStep = useMemo(() => {
-    if (!activeRelease) return undefined
-    return (
-      activeRelease.steps.find((s) => s.step_order === selectedStepOrder) ??
-      activeRelease.steps[0]
-    )
-  }, [activeRelease, selectedStepOrder])
-
-  function handleSelectRelease(release: Release) {
-    setSelectedId(release.id)
-    const failedStep = release.steps.find((s) => s.status === "failed")
-    setSelectedStepOrder(failedStep?.step_order ?? 1)
+  function toggleStep(releaseId: number, step: ReleaseStep, expanded: boolean) {
+    const key = `${releaseId}:${step.step_order}`
+    setToggledSteps((prev) => ({ ...prev, [key]: !expanded }))
   }
 
-  async function handleCopyLogs() {
-    if (!activeStep?.log_text) return
-    if (!(await copyToClipboard(activeStep.log_text))) return
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+  async function handleCopyLogs(copyKey: string, text: string) {
+    if (!text) return
+    if (!(await copyToClipboard(text))) return
+    setCopiedStepKey(copyKey)
+    setTimeout(() => {
+      setCopiedStepKey((cur) => (cur === copyKey ? null : cur))
+    }, 1500)
   }
 
   if (releases.length === 0) {
@@ -83,7 +180,7 @@ export function ReleasesPanel({
               <li key={release.id}>
                 <button
                   type="button"
-                  onClick={() => handleSelectRelease(release)}
+                  onClick={() => setSelectedId(release.id)}
                   className={cn(
                     "w-full space-y-1.5 px-4 py-3 text-left transition-colors",
                     isSelected ? "bg-background" : "hover:bg-muted/35",
@@ -194,79 +291,144 @@ export function ReleasesPanel({
             </div>
           </div>
 
-          <div className="grid min-h-0 flex-1 xl:grid-cols-[250px_minmax(0,1fr)] xl:divide-x xl:divide-border">
-            <ol className="divide-y divide-border overflow-y-auto bg-muted/10">
-              {activeRelease.steps.map((step) => {
-                const selected = activeStep?.step_order === step.step_order
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            <ol className="max-w-4xl">
+              {activeRelease.steps.map((step, index) => {
+                const isLast = index === activeRelease.steps.length - 1
+                const stepKey = `${activeRelease.id}:${step.step_order}`
+                const defaultExpanded =
+                  step.status === "running" || step.status === "failed"
+                const isExpanded = toggledSteps[stepKey] ?? defaultExpanded
+                const statusText = stepStatusLabel(step.status)
+                const isMuted =
+                  step.status === "pending" || step.status === "skipped"
+                const isCopied = copiedStepKey === stepKey
+
                 return (
-                  <li key={step.step_order}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedStepOrder(step.step_order)}
+                  <li key={step.step_order} className="relative flex gap-3.5">
+                    <div className="flex flex-col items-center pt-1.5">
+                      <StepNode status={step.status} order={step.step_order} />
+                      {!isLast ? (
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "my-1 w-px flex-1",
+                            step.status === "succeeded"
+                              ? "bg-teal-600/35 dark:bg-teal-400/35"
+                              : "bg-border",
+                          )}
+                        />
+                      ) : null}
+                    </div>
+
+                    <div
                       className={cn(
-                        "flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors",
-                        selected ? "bg-background" : "hover:bg-muted/35",
+                        "min-w-0 flex-1",
+                        !isLast ? "pb-5" : "pb-1",
                       )}
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                          <span className="font-mono text-muted-foreground">
-                            {step.step_order}
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          toggleStep(activeRelease.id, step, isExpanded)
+                        }
+                        className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 -mx-2.5 text-left transition-colors hover:bg-muted/50"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={cn(
+                              "truncate text-sm font-medium",
+                              step.status === "failed"
+                                ? "text-destructive"
+                                : isMuted
+                                  ? "text-muted-foreground"
+                                  : "text-foreground",
+                            )}
+                          >
+                            {step.step_name}
                           </span>
-                          <span className="truncate">{step.step_name}</span>
+                          {statusText ? (
+                            <span
+                              className={cn(
+                                "shrink-0 text-xs",
+                                step.status === "failed"
+                                  ? "font-medium text-destructive"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {statusText}
+                            </span>
+                          ) : null}
                         </div>
-                        <div className="mt-1 pl-4">
-                          <ReleaseStatusBadge status={step.status} />
+
+                        <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+                          {step.duration_ms > 0 ? (
+                            <span className="font-mono text-xs">
+                              {formatDuration(step.duration_ms)}
+                            </span>
+                          ) : null}
+                          <ChevronRight
+                            className={cn(
+                              "size-4 transition-transform",
+                              isExpanded && "rotate-90",
+                            )}
+                          />
                         </div>
-                      </div>
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                        {formatDuration(step.duration_ms)}
-                      </span>
-                    </button>
+                      </button>
+
+                      {isExpanded ? (
+                        <div className="mt-2 space-y-2">
+                          {step.error_message ? (
+                            <p className="rounded-md border border-destructive/25 bg-destructive/8 px-3 py-2 text-xs text-destructive">
+                              {step.error_message}
+                            </p>
+                          ) : null}
+
+                          {step.log_text ? (
+                            <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
+                              <div className="flex items-center justify-between border-b border-border/60 px-3 py-1.5">
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  {step.step_key}
+                                </span>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() =>
+                                    handleCopyLogs(stepKey, step.log_text)
+                                  }
+                                  className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                >
+                                  {isCopied ? (
+                                    <>
+                                      <Check className="size-3" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="size-3" />
+                                      Copy
+                                    </>
+                                  )}
+                                </Button>
+                              </div>
+                              <pre className="max-h-72 overflow-auto p-3 font-mono text-xs leading-5 text-foreground/90 whitespace-pre-wrap break-words">
+                                {step.log_text}
+                              </pre>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              {emptyOutputMessage(step.status)}
+                            </p>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
                   </li>
                 )
               })}
             </ol>
-
-            <div className="flex min-h-0 flex-col bg-zinc-950 text-zinc-100">
-              <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-2.5">
-                <div className="flex items-center gap-2 text-sm text-zinc-300">
-                  <Terminal className="size-4 text-zinc-500" />
-                  <span className="font-mono">
-                    {activeStep?.step_key ?? "logs"}
-                  </span>
-                  <span className="text-xs text-zinc-500">
-                    {activeStep?.step_name}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={handleCopyLogs}
-                  disabled={!activeStep?.log_text}
-                  className="text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-                >
-                  {copied ? (
-                    <>
-                      <Check className="size-3.5" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="size-3.5" />
-                      Copy
-                    </>
-                  )}
-                </Button>
-              </div>
-
-              <pre className="min-h-0 flex-1 overflow-auto p-4 font-mono text-sm leading-6 text-zinc-200 whitespace-pre-wrap">
-                {activeStep?.log_text
-                  ? activeStep.log_text
-                  : "No output recorded for this step."}
-              </pre>
-            </div>
           </div>
         </div>
       ) : null}
