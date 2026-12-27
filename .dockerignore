@@ -1,0 +1,12 @@
+.git
+.github
+bin/
+tmp/
+data/
+docs/
+tests/
+web/node_modules/
+web/dist/
+*.md
+*.tsbuildinfo
+.DS_Store
