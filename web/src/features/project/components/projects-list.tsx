@@ -4,6 +4,7 @@ import { AlertTriangle, ChevronRight, Clock, Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { formatRelativeTime } from "../format"
 import { useProjectStore } from "../store-context"
+import { hasUnappliedChanges } from "../types"
 import { ReleaseStatusBadge } from "./state-badge"
 
 interface ProjectsListViewProps {
@@ -48,10 +49,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
 
     for (const p of projects) {
       const active = getCurrentRelease(p)
-      if (
-        active &&
-        new Date(p.updated_at).getTime() > new Date(active.created_at).getTime()
-      ) {
+      if (hasUnappliedChanges(p, active)) {
         items.push({
           id: `unpublished-${p.id}`,
           kind: "info",
