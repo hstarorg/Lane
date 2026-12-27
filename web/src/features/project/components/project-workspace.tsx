@@ -32,9 +32,14 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { getProjectSecretsApi } from "../api"
 import { useProjectStore } from "../store-context"
 import { formatTargetType, type Project, type Release } from "../types"
-import { EnvSecretsPanel, type EnvRow } from "./env-secrets-panel"
+import {
+  EnvSecretsPanel,
+  type EnvRow,
+  type SecretRow,
+} from "./env-secrets-panel"
 import { ManifestEditor } from "./manifest-editor"
 import { ReleaseDialog } from "./release-dialog"
 import { ReleasesPanel } from "./releases-panel"
@@ -59,6 +64,10 @@ function rowsToEnvRecord(rows: EnvRow[]): Record<string, string> {
     if (k) out[k] = row.value
   }
   return out
+}
+
+function secretKeysToRows(keys: string[]): SecretRow[] {
+  return keys.map((key) => ({ id: `sec-${key}`, key, value: null }))
 }
 
 export function ProjectWorkspace({ project }: { project: Project }) {
@@ -93,11 +102,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [envRows, setEnvRows] = useState<EnvRow[]>(() =>
     envRecordToRows(project.env_vars),
   )
-  const [secretKeys, setSecretKeys] = useState<string[]>(project.secret_keys)
-  const [pendingSecretsSet, setPendingSecretsSet] = useState<
-    Record<string, string>
-  >({})
-  const [pendingSecretsRemove, setPendingSecretsRemove] = useState<string[]>([])
+  const [secretRows, setSecretRows] = useState<SecretRow[]>(() =>
+    secretKeysToRows(project.secret_keys),
+  )
+  const [serverSecrets, setServerSecrets] = useState<Record<
+    string,
+    string
+  > | null>(null)
+  const [panelResetVersion, setPanelResetVersion] = useState(0)
   const [targetId, setTargetId] = useState<number | null>(project.target_id)
   const [namespace, setNamespace] = useState<string>(project.k8s_namespace)
 
@@ -115,6 +127,33 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
   const selectedTarget = compatibleTargets.find((t) => t.id === targetId)
 
+  const secretsDiff = useMemo(() => {
+    if (project.target_type !== "kubernetes") {
+      return { set: {} as Record<string, string>, remove: [] as string[] }
+    }
+    const existing = new Set(project.secret_keys)
+    const currentKeys = new Set<string>()
+    const set: Record<string, string> = {}
+
+    for (const row of secretRows) {
+      const key = row.key.trim()
+      if (!key) continue
+      currentKeys.add(key)
+      if (row.value === null) continue
+      if (
+        existing.has(key) &&
+        serverSecrets !== null &&
+        serverSecrets[key] === row.value
+      ) {
+        continue
+      }
+      set[key] = row.value
+    }
+
+    const remove = project.secret_keys.filter((k) => !currentKeys.has(k))
+    return { set, remove }
+  }, [project.target_type, project.secret_keys, secretRows, serverSecrets])
+
   const configDirty = useMemo(() => {
     if (manifest !== project.manifest_yaml) return true
     if (targetId !== project.target_id) return true
@@ -126,16 +165,15 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     }
     const nextEnv = rowsToEnvRecord(envRows)
     if (JSON.stringify(nextEnv) !== JSON.stringify(project.env_vars)) return true
-    if (Object.keys(pendingSecretsSet).length > 0) return true
-    if (pendingSecretsRemove.length > 0) return true
+    if (Object.keys(secretsDiff.set).length > 0) return true
+    if (secretsDiff.remove.length > 0) return true
     return false
   }, [
     manifest,
     targetId,
     namespace,
     envRows,
-    pendingSecretsSet,
-    pendingSecretsRemove,
+    secretsDiff,
     project,
   ])
 
@@ -149,7 +187,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const nextSeq = (releases[0]?.seq ?? 0) + 1
 
   async function persistConfiguration() {
-    await updateProjectConfig(project.name, {
+    const updated = await updateProjectConfig(project.name, {
       manifest_yaml: manifest,
       target_id: targetId ?? undefined,
       k8s_namespace:
@@ -158,14 +196,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           : "default",
       env_vars: rowsToEnvRecord(envRows),
       secrets_set:
-        Object.keys(pendingSecretsSet).length > 0
-          ? pendingSecretsSet
-          : undefined,
+        Object.keys(secretsDiff.set).length > 0 ? secretsDiff.set : undefined,
       secrets_remove:
-        pendingSecretsRemove.length > 0 ? pendingSecretsRemove : undefined,
+        secretsDiff.remove.length > 0 ? secretsDiff.remove : undefined,
     })
-    setPendingSecretsSet({})
-    setPendingSecretsRemove([])
+    setEnvRows(envRecordToRows(updated.env_vars))
+    setSecretRows(secretKeysToRows(updated.secret_keys))
+    setServerSecrets(null)
+    setPanelResetVersion((v) => v + 1)
   }
 
   async function saveConfiguration() {
@@ -188,29 +226,16 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setTargetId(project.target_id)
     setNamespace(project.k8s_namespace)
     setEnvRows(envRecordToRows(project.env_vars))
-    setSecretKeys(project.secret_keys)
-    setPendingSecretsSet({})
-    setPendingSecretsRemove([])
+    setSecretRows(secretKeysToRows(project.secret_keys))
+    setServerSecrets(null)
+    setPanelResetVersion((v) => v + 1)
   }
 
-  function handleAddSecret(key: string, value: string) {
-    setSecretKeys((prev) => (prev.includes(key) ? prev : [...prev, key]))
-    setPendingSecretsSet((prev) => ({ ...prev, [key]: value }))
-    setPendingSecretsRemove((prev) => prev.filter((k) => k !== key))
-  }
-
-  function handleRemoveSecret(key: string) {
-    setSecretKeys((prev) => prev.filter((k) => k !== key))
-    setPendingSecretsSet((prev) => {
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
-    if (project.secret_keys.includes(key)) {
-      setPendingSecretsRemove((prev) =>
-        prev.includes(key) ? prev : [...prev, key],
-      )
-    }
+  async function handleRevealSecrets(): Promise<Record<string, string>> {
+    if (serverSecrets !== null) return serverSecrets
+    const loaded = await getProjectSecretsApi(project.name)
+    setServerSecrets(loaded)
+    return loaded
   }
 
   async function handleConfirmRelease(input: {
@@ -272,6 +297,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   function handleLoadSnapshot(release: Release) {
     setManifest(release.snapshot_manifest)
     setEnvRows(envRecordToRows(release.snapshot_env_vars))
+    setPanelResetVersion((v) => v + 1)
     setTab("config")
     setNotice(`Loaded manifest from release #${release.seq} into the editor.`)
   }
@@ -618,11 +644,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 </section>
 
                 <EnvSecretsPanel
+                  targetType={project.target_type}
                   envRows={envRows}
                   onEnvRowsChange={setEnvRows}
-                  secretKeys={secretKeys}
-                  onAddSecret={handleAddSecret}
-                  onRemoveSecret={handleRemoveSecret}
+                  secretRows={secretRows}
+                  serverSecrets={serverSecrets}
+                  onSecretRowsChange={setSecretRows}
+                  onRevealSecrets={handleRevealSecrets}
+                  resetVersion={panelResetVersion}
                 />
               </div>
             </div>

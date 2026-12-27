@@ -18,6 +18,7 @@ func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot.GET("", handleList(svc))
 	prot.POST("", handleCreate(svc))
 	prot.GET("/:name", handleGet(svc))
+	prot.GET("/:name/secrets", handleGetSecrets(svc))
 	prot.PATCH("/:name", handleUpdate(svc))
 	prot.POST("/:name/actions/:action", handleAction(svc))
 	prot.GET("/:name/runtime", handleInspectRuntime(svc))
@@ -63,6 +64,19 @@ func handleGet(svc *Service) echo.HandlerFunc {
 			return err
 		}
 		return c.JSON(http.StatusOK, map[string]any{"project": view})
+	}
+}
+
+func handleGetSecrets(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		name := c.Param("name")
+		secrets, err := svc.GetSecrets(c.Request().Context(), name)
+		if err != nil {
+			return err
+		}
+		slog.Info("project secrets revealed", "event", "project.secrets_revealed", "project", name, "ip", c.RealIP())
+		return c.JSON(http.StatusOK, map[string]any{"secrets": secrets})
 	}
 }
 

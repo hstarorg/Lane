@@ -155,6 +155,18 @@ func (s *Service) GetByName(ctx context.Context, name string) (ProjectView, erro
 	return s.toView(row)
 }
 
+func (s *Service) GetSecrets(ctx context.Context, name string) (map[string]string, error) {
+	row, err := s.findActiveByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	secrets, err := crypto.DecryptSecrets(s.secretKey, row.SecretsEncrypted)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt project secrets: %w", err)
+	}
+	return secrets, nil
+}
+
 func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, error) {
 	display := strings.TrimSpace(in.DisplayName)
 	rawName := strings.ToLower(strings.TrimSpace(in.Name))

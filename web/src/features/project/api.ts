@@ -176,3 +176,14 @@ export async function getProjectRuntimeApi(
   )
   return res.services
 }
+
+export async function getProjectSecretsApi(
+  projectName: string,
+  signal?: AbortSignal,
+): Promise<Record<string, string>> {
+  const res = await apiFetch<{ secrets: Record<string, string> }>(
+    `/api/v1/projects/${encodeURIComponent(projectName)}/secrets`,
+    { signal },
+  )
+  return res.secrets
+}

@@ -149,6 +149,25 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 		t.Fatalf("expected secret_keys=[API_SECRET], got %+v", projResp.Project.SecretKeys)
 	}
 
+	// Dedicated reveal endpoint requires auth and returns decrypted secrets with Cache-Control: no-store.
+	if rec := doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/secrets", nil, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /secrets = %d, want 401", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/secrets", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /secrets = %d %s", rec.Code, rec.Body.String())
+	}
+	if gotCC := rec.Header().Get("Cache-Control"); gotCC != "no-store" {
+		t.Fatalf("GET /secrets Cache-Control = %q, want no-store", gotCC)
+	}
+	var secretsResp struct {
+		Secrets map[string]string `json:"secrets"`
+	}
+	decodeJSON(t, rec, &secretsResp)
+	if secretsResp.Secrets["API_SECRET"] != "super-secret-value-999" {
+		t.Fatalf("unexpected revealed secrets: %+v", secretsResp.Secrets)
+	}
+
 	// Trigger a release and wait briefly for background 5-step runner to complete.
 	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/releases", map[string]string{
 		"version": "1.0.0",
