@@ -224,6 +224,11 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 		unlock()
 		return ReleaseView{}, fmt.Errorf("decrypt project secrets: %w", err)
 	}
+	registries, err := s.loadRegistryAuths(ctx)
+	if err != nil {
+		unlock()
+		return ReleaseView{}, err
+	}
 
 	now := time.Now().UTC()
 	var rel *db.Release
@@ -289,7 +294,7 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 	s.cancels[rel.ID] = cancel
 	s.mu.Unlock()
 
-	go s.runRelease(runCtx, unlock, projectRow, targetRow, rel, steps, secrets)
+	go s.runRelease(runCtx, unlock, projectRow, targetRow, rel, steps, secrets, registries)
 
 	return toReleaseView(rel, targetRow.Name, steps), nil
 }
@@ -317,6 +322,29 @@ func (s *Service) Cancel(ctx context.Context, releaseID int64) error {
 	return nil
 }
 
+func (s *Service) loadRegistryAuths(ctx context.Context) ([]provider.RegistryAuth, error) {
+	var rows []db.Registry
+	if err := s.db.NewSelect().
+		Model(&rows).
+		OrderExpr("server ASC, id ASC").
+		Scan(ctx); err != nil {
+		return nil, fmt.Errorf("load registries: %w", err)
+	}
+	out := make([]provider.RegistryAuth, 0, len(rows))
+	for _, r := range rows {
+		dec, err := crypto.DecryptSecrets(s.secretKey, r.PasswordEncrypted)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt registry %s credentials: %w", r.Server, err)
+		}
+		out = append(out, provider.RegistryAuth{
+			Server:   r.Server,
+			Username: r.Username,
+			Password: dec["password"],
+		})
+	}
+	return out, nil
+}
+
 func (s *Service) runRelease(
 	ctx context.Context,
 	unlock func(),
@@ -325,6 +353,7 @@ func (s *Service) runRelease(
 	rel *db.Release,
 	steps []db.ReleaseStep,
 	secrets map[string]string,
+	registries []provider.RegistryAuth,
 ) {
 	defer func() {
 		s.mu.Lock()
@@ -356,6 +385,7 @@ func (s *Service) runRelease(
 		K8sNamespace: rel.SnapshotK8sNamespace,
 		EnvVars:      rel.SnapshotEnvVars,
 		Secrets:      secrets,
+		Registries:   registries,
 	}
 
 	var execImpl provider.Executor

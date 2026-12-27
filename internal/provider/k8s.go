@@ -26,9 +26,10 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 	if ns == "" {
 		ns = "default"
 	}
+	redact := MergeRedactSecrets(req.Secrets, req.Registries)
 	logLine := func(s string) {
 		if onLog != nil {
-			onLog(RedactSecrets(s, req.Secrets))
+			onLog(RedactSecrets(s, redact))
 		}
 	}
 	vars := mergedVars(req)
@@ -37,19 +38,29 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 	switch stepKey {
 	case "preflight":
 		logLine("[preflight] checking kubectl and namespace " + ns + "...")
-		return e.runKubectl(ctx, "", req.Secrets, logLine, "get", "namespace", ns)
+		return e.runKubectl(ctx, "", redact, logLine, "get", "namespace", ns)
 	case "prepare":
 		logLine("[prepare] running server-side dry-run validation...")
-		return e.runKubectl(ctx, rendered, req.Secrets, logLine, "apply", "--server-side", "--dry-run=server", "-n", ns, "-f", "-")
+		return e.runKubectl(ctx, rendered, redact, logLine, "apply", "--server-side", "--dry-run=server", "-n", ns, "-f", "-")
 	case "pull":
 		logLine("[pull] verified workload image references for version " + req.Version)
 		return nil
 	case "apply":
+		if len(req.Registries) > 0 {
+			secretJSON, err := BuildK8sDockerConfigSecretJSON(ns, req.Registries)
+			if err != nil {
+				return fmt.Errorf("build registry secret: %w", err)
+			}
+			logLine(fmt.Sprintf("[apply] syncing %d registry credential(s) to secret %s in namespace %s...", len(req.Registries), K8sRegistrySecretName, ns))
+			if err := e.runKubectl(ctx, string(secretJSON), redact, logLine, "apply", "--server-side", "-n", ns, "-f", "-"); err != nil {
+				return fmt.Errorf("sync registry secret: %w", err)
+			}
+		}
 		logLine("[apply] applying manifests to namespace " + ns + "...")
-		return e.runKubectl(ctx, rendered, req.Secrets, logLine, "apply", "--server-side", "-n", ns, "-f", "-")
+		return e.runKubectl(ctx, rendered, redact, logLine, "apply", "--server-side", "-n", ns, "-f", "-")
 	case "verify":
 		logLine("[verify] checking pods in namespace " + ns + "...")
-		return e.runKubectl(ctx, "", req.Secrets, logLine, "get", "pods", "-n", ns, "-l", "lane.io/project="+req.ProjectName)
+		return e.runKubectl(ctx, "", redact, logLine, "get", "pods", "-n", ns, "-l", "lane.io/project="+req.ProjectName)
 	default:
 		return fmt.Errorf("unknown step %q", stepKey)
 	}

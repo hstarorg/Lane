@@ -30,16 +30,17 @@ func (e *ComposeExecutor) projectDir(projectName string) string {
 
 func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey string, onLog func(string)) error {
 	dir := e.projectDir(req.ProjectName)
+	redact := MergeRedactSecrets(req.Secrets, req.Registries)
 	logLine := func(s string) {
 		if onLog != nil {
-			onLog(RedactSecrets(s, req.Secrets))
+			onLog(RedactSecrets(s, redact))
 		}
 	}
 
 	switch stepKey {
 	case "preflight":
 		logLine("[preflight] checking docker compose availability...")
-		if err := e.runCmd(ctx, "", req.Secrets, logLine, "docker", "compose", "version"); err != nil {
+		if err := e.runCmd(ctx, "", nil, redact, logLine, "docker", "compose", "version"); err != nil {
 			return fmt.Errorf("docker compose unavailable: %w", err)
 		}
 		if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -63,19 +64,38 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 			return fmt.Errorf("write .env: %w", err)
 		}
 		logLine(fmt.Sprintf("[prepare] rendered compose.yaml and .env (mode 0600, %d env vars, %d secrets masked)", len(req.EnvVars), len(req.Secrets)))
-		return e.runCmd(ctx, dir, req.Secrets, logLine, "docker", "compose", "-p", req.ProjectName, "config", "--quiet")
+		return e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "config", "--quiet")
 
 	case "pull":
+		cfgDir, cleanup, err := PrepareTempDockerConfig(req.Registries)
+		if err != nil {
+			return fmt.Errorf("prepare docker registry config: %w", err)
+		}
+		defer cleanup()
+		var extraEnv []string
+		if cfgDir != "" {
+			extraEnv = []string{"DOCKER_CONFIG=" + cfgDir}
+			logLine(fmt.Sprintf("[pull] using %d configured registry credential(s)", len(req.Registries)))
+		}
 		logLine("[pull] pulling images for project " + req.ProjectName + "...")
-		return e.runCmd(ctx, dir, req.Secrets, logLine, "docker", "compose", "-p", req.ProjectName, "pull")
+		return e.runCmd(ctx, dir, extraEnv, redact, logLine, "docker", "compose", "-p", req.ProjectName, "pull")
 
 	case "apply":
+		cfgDir, cleanup, err := PrepareTempDockerConfig(req.Registries)
+		if err != nil {
+			return fmt.Errorf("prepare docker registry config: %w", err)
+		}
+		defer cleanup()
+		var extraEnv []string
+		if cfgDir != "" {
+			extraEnv = []string{"DOCKER_CONFIG=" + cfgDir}
+		}
 		logLine("[apply] running docker compose up -d --remove-orphans...")
-		return e.runCmd(ctx, dir, req.Secrets, logLine, "docker", "compose", "-p", req.ProjectName, "up", "-d", "--remove-orphans")
+		return e.runCmd(ctx, dir, extraEnv, redact, logLine, "docker", "compose", "-p", req.ProjectName, "up", "-d", "--remove-orphans")
 
 	case "verify":
 		logLine("[verify] checking container status...")
-		return e.runCmd(ctx, dir, req.Secrets, logLine, "docker", "compose", "-p", req.ProjectName, "ps")
+		return e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "ps")
 
 	default:
 		return fmt.Errorf("unknown step %q", stepKey)
@@ -244,7 +264,7 @@ func (e *ComposeExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine
 	if svc := strings.TrimSpace(req.Service); svc != "" {
 		args = append(args, svc)
 	}
-	err := e.runCmd(ctx, dirIfExists(dir), req.Secrets, onLine, "docker", args...)
+	err := e.runCmd(ctx, dirIfExists(dir), nil, req.Secrets, onLine, "docker", args...)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -258,10 +278,13 @@ func dirIfExists(dir string) string {
 	return ""
 }
 
-func (e *ComposeExecutor) runCmd(ctx context.Context, dir string, secrets map[string]string, onLog func(string), name string, args ...string) error {
+func (e *ComposeExecutor) runCmd(ctx context.Context, dir string, extraEnv []string, secrets map[string]string, onLog func(string), name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if dir != "" {
 		cmd.Dir = dir
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

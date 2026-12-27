@@ -32,6 +32,7 @@ type ReleaseRequest struct {
 	K8sNamespace string            `json:"k8s_namespace"`
 	EnvVars      map[string]string `json:"env_vars"`
 	Secrets      map[string]string `json:"secrets"`
+	Registries   []RegistryAuth    `json:"registries,omitempty"`
 }
 
 type ReleaseStepPayload struct {

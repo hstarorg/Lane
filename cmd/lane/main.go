@@ -15,6 +15,7 @@ import (
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/feature/project"
+	"github.com/hstarorg/lane/internal/feature/registry"
 	"github.com/hstarorg/lane/internal/feature/release"
 	"github.com/hstarorg/lane/internal/feature/target"
 	"github.com/hstarorg/lane/internal/provider"
@@ -107,6 +108,7 @@ func main() {
 	}
 	projectSvc := project.NewService(database, secretKey, locker, hub, composeExec, k8sExec)
 	authSvc.SetSessionKickHook(projectSvc.KickSession)
+	registrySvc := registry.NewService(database, secretKey)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, composeExec, k8sExec, logStream)
 	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {
 		slog.Warn("recover orphaned releases failed", "err", err)
@@ -114,6 +116,7 @@ func main() {
 
 	auth.RegisterRoutes(api, authSvc)
 	target.RegisterRoutes(api, targetSvc, authSvc)
+	registry.RegisterRoutes(api, registrySvc, authSvc)
 	project.RegisterRoutes(api, projectSvc, authSvc)
 	release.RegisterRoutes(api, releaseSvc, authSvc)
 
