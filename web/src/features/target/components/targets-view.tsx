@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { Link } from "react-router"
 import {
   ArrowLeft,
@@ -11,6 +11,7 @@ import {
   MoreHorizontal,
   Pencil,
   Plus,
+  RefreshCw,
   Terminal,
   Trash2,
 } from "lucide-react"
@@ -49,6 +50,7 @@ const TARGET_NAME_RE = /^[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$|^[a-z0-9]$/
 interface TargetsViewProps {
   targets: TargetRecord[]
   projects: TargetProjectRef[]
+  onRefreshTargets: () => Promise<void>
   onCreateTarget: (input: {
     name: string
     target_type: TargetType
@@ -65,6 +67,7 @@ interface TargetsViewProps {
 export function TargetsView({
   targets,
   projects,
+  onRefreshTargets,
   onCreateTarget,
   onRenameTarget,
   onResetToken,
@@ -82,6 +85,35 @@ export function TargetsView({
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+
+  useEffect(() => {
+    const poll = () => {
+      if (document.hidden) return
+      void onRefreshTargets().catch(() => {})
+    }
+    poll()
+    const timer = window.setInterval(poll, 5_000)
+    document.addEventListener("visibilitychange", poll)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", poll)
+    }
+  }, [onRefreshTargets])
+
+  async function handleRefresh() {
+    setRefreshing(true)
+    setActionError(null)
+    try {
+      await onRefreshTargets()
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to refresh targets.",
+      )
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   const sortedTargets = useMemo(
     () =>
@@ -243,10 +275,23 @@ export function TargetsView({
               runtime details and assigned projects.
             </p>
           </div>
-          <Button onClick={() => setCreateOpen(true)}>
-            <Plus className="size-4" />
-            Add target
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCw
+                className={cn("size-4", refreshing && "animate-spin")}
+              />
+              Refresh
+            </Button>
+            <Button onClick={() => setCreateOpen(true)}>
+              <Plus className="size-4" />
+              Add target
+            </Button>
+          </div>
         </div>
 
         {actionError ? (
@@ -617,7 +662,7 @@ export function TargetsView({
             <DialogTitle>Delete target {actionTarget?.name}?</DialogTitle>
             <DialogDescription>
               Revokes the agent token and disconnects any active session.
-              Historical release audit records remain preserved.
+              Historical deployment logs remain preserved.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
