@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Check,
   Copy,
-  ExternalLink,
   Pause,
   Play,
   RefreshCw,
@@ -31,27 +30,254 @@ import type {
 const MAX_LOG_LINES = 2000
 const ALL_SERVICES = "__all__"
 
+const SERVICE_COLORS = [
+  "text-cyan-400",
+  "text-emerald-400",
+  "text-violet-400",
+  "text-amber-400",
+  "text-sky-400",
+  "text-pink-400",
+]
+
+const ANSI_FG: Record<number, string> = {
+  30: "text-zinc-500",
+  31: "text-red-400",
+  32: "text-emerald-400",
+  33: "text-amber-300",
+  34: "text-blue-400",
+  35: "text-fuchsia-400",
+  36: "text-cyan-400",
+  37: "text-zinc-200",
+  90: "text-zinc-500",
+  91: "text-red-300",
+  92: "text-emerald-300",
+  93: "text-amber-200",
+  94: "text-sky-300",
+  95: "text-fuchsia-300",
+  96: "text-cyan-300",
+  97: "text-white",
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_STRIP_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
+// eslint-disable-next-line no-control-regex
+const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g
+const COMPOSE_PREFIX_RE = /^([A-Za-z0-9][A-Za-z0-9._-]*)(\s*\|\s*)(.*)$/
+const K8S_PREFIX_RE = /^(\[pod\/[^\]]+\])(\s+)(.*)$/
+const TIMESTAMP_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)(\s+)(.*)$/
+const ERROR_LEVEL_RE =
+  /(?:^|[\s[("=:])(FATAL|PANIC|ERROR|ERR|CRIT(?:ICAL)?)(?:$|[\s\])"=:,])/i
+const WARN_LEVEL_RE = /(?:^|[\s[("=:])(WARN(?:ING)?)(?:$|[\s\])"=:,])/i
+const DEBUG_LEVEL_RE = /(?:^|[\s[("=:])(DEBUG|TRACE)(?:$|[\s\])"=:,])/i
+const INFO_TOKEN_RE = /(^|[\s[("=:])(INFO)(?=$|[\s\])"=:,])/i
+
+function serviceColorClass(name: string): string {
+  let hash = 0
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0
+  }
+  return SERVICE_COLORS[Math.abs(hash) % SERVICE_COLORS.length]
+}
+
+interface AnsiSegment {
+  text: string
+  className: string
+}
+
+function parseAnsiSegments(input: string): AnsiSegment[] {
+  const segments: AnsiSegment[] = []
+  let fg = ""
+  let bold = false
+  let dim = false
+  let lastIdx = 0
+
+  ANSI_SGR_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = ANSI_SGR_RE.exec(input)) !== null) {
+    if (match.index > lastIdx) {
+      const chunk = input.slice(lastIdx, match.index).replace(ANSI_STRIP_RE, "")
+      if (chunk) {
+        segments.push({
+          text: chunk,
+          className: cn(fg, bold && "font-semibold", dim && "opacity-65"),
+        })
+      }
+    }
+    const codes = (match[1] || "0").split(";").map((c) => Number.parseInt(c, 10))
+    for (const code of codes) {
+      if (Number.isNaN(code) || code === 0) {
+        fg = ""
+        bold = false
+        dim = false
+      } else if (code === 1) {
+        bold = true
+      } else if (code === 2) {
+        dim = true
+      } else if (code === 22) {
+        bold = false
+        dim = false
+      } else if (code === 39) {
+        fg = ""
+      } else if (ANSI_FG[code]) {
+        fg = ANSI_FG[code]
+      }
+    }
+    lastIdx = ANSI_SGR_RE.lastIndex
+  }
+  if (lastIdx < input.length) {
+    const tail = input.slice(lastIdx).replace(ANSI_STRIP_RE, "")
+    if (tail) {
+      segments.push({
+        text: tail,
+        className: cn(fg, bold && "font-semibold", dim && "opacity-65"),
+      })
+    }
+  }
+  return segments
+}
+
+const LogLine = memo(function LogLine({ line }: { line: string }) {
+  let prefix = ""
+  let sep = ""
+  let rest = line
+
+  const composeMatch = COMPOSE_PREFIX_RE.exec(rest)
+  if (composeMatch) {
+    prefix = composeMatch[1]
+    sep = composeMatch[2]
+    rest = composeMatch[3]
+  } else {
+    const k8sMatch = K8S_PREFIX_RE.exec(rest)
+    if (k8sMatch) {
+      prefix = k8sMatch[1]
+      sep = k8sMatch[2]
+      rest = k8sMatch[3]
+    }
+  }
+
+  let timestamp = ""
+  let tsSep = ""
+  const tsMatch = TIMESTAMP_RE.exec(rest)
+  if (tsMatch) {
+    timestamp = tsMatch[1]
+    tsSep = tsMatch[2]
+    rest = tsMatch[3]
+  }
+
+  let body: React.ReactNode
+  if (rest.includes("\x1b[")) {
+    const segments = parseAnsiSegments(rest)
+    body = segments.map((seg, idx) =>
+      seg.className ? (
+        <span key={idx} className={seg.className}>
+          {seg.text}
+        </span>
+      ) : (
+        seg.text
+      ),
+    )
+  } else if (ERROR_LEVEL_RE.test(rest)) {
+    body = <span className="text-red-400">{rest}</span>
+  } else if (WARN_LEVEL_RE.test(rest)) {
+    body = <span className="text-amber-300">{rest}</span>
+  } else if (DEBUG_LEVEL_RE.test(rest)) {
+    body = <span className="text-zinc-400">{rest}</span>
+  } else {
+    const infoMatch = INFO_TOKEN_RE.exec(rest)
+    if (infoMatch) {
+      const tokenStart = infoMatch.index + infoMatch[1].length
+      const tokenEnd = tokenStart + infoMatch[2].length
+      body = (
+        <>
+          {rest.slice(0, tokenStart)}
+          <span className="text-emerald-400">{rest.slice(tokenStart, tokenEnd)}</span>
+          {rest.slice(tokenEnd)}
+        </>
+      )
+    } else {
+      body = rest
+    }
+  }
+
+  return (
+    <div className="min-h-5">
+      {prefix ? (
+        <>
+          <span className={cn("font-medium", serviceColorClass(prefix))}>
+            {prefix}
+          </span>
+          <span className="text-zinc-600">{sep}</span>
+        </>
+      ) : null}
+      {timestamp ? (
+        <span className="text-zinc-500">
+          {timestamp}
+          {tsSep}
+        </span>
+      ) : null}
+      {body}
+    </div>
+  )
+})
+
 interface RuntimePanelProps {
   projectName: string
   projectState: ProjectState
   targetType: TargetType
 }
 
-function serviceDotClass(svc: ServiceRuntime): string {
-  if (svc.health === "unhealthy") return "bg-destructive"
+function serviceStatusMeta(svc: ServiceRuntime): {
+  label: string
+  badgeClass: string
+  dotClass: string
+} {
+  if (svc.health === "unhealthy") {
+    return {
+      label: "Unhealthy",
+      badgeClass:
+        "border-destructive/30 bg-destructive/10 text-destructive",
+      dotClass: "bg-destructive",
+    }
+  }
   if (svc.state === "running") {
-    if (svc.health === "starting") return "bg-amber-500"
-    return "bg-teal-600 dark:bg-teal-400"
+    if (svc.health === "starting") {
+      return {
+        label: "Starting",
+        badgeClass:
+          "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300",
+        dotClass: "bg-amber-500 dark:bg-amber-400",
+      }
+    }
+    return {
+      label: svc.health === "healthy" ? "Healthy" : "Running",
+      badgeClass:
+        "border-teal-600/20 bg-teal-600/10 text-teal-700 dark:border-teal-400/25 dark:bg-teal-400/10 dark:text-teal-300",
+      dotClass: "bg-teal-600 dark:bg-teal-400",
+    }
   }
   if (svc.state === "restarting" || svc.state === "pending") {
-    return "bg-amber-500"
+    return {
+      label: svc.state === "restarting" ? "Restarting" : "Pending",
+      badgeClass:
+        "border-amber-500/25 bg-amber-500/10 text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300",
+      dotClass: "bg-amber-500 dark:bg-amber-400",
+    }
   }
-  return "bg-muted-foreground/50"
-}
-
-function portLinkHref(publishedPort: number): string {
-  const proto = publishedPort === 443 ? "https:" : window.location.protocol
-  return `${proto}//${window.location.hostname}:${publishedPort}`
+  if (svc.state === "exited" || svc.state === "dead" || svc.state === "failed") {
+    return {
+      label: svc.state.charAt(0).toUpperCase() + svc.state.slice(1),
+      badgeClass:
+        "border-destructive/25 bg-destructive/8 text-destructive",
+      dotClass: "bg-destructive",
+    }
+  }
+  const raw = svc.state || "Unknown"
+  return {
+    label: raw.charAt(0).toUpperCase() + raw.slice(1),
+    badgeClass: "border-border bg-muted/70 text-muted-foreground",
+    dotClass: "bg-muted-foreground/60",
+  }
 }
 
 function formatDockerPort(p: PortMapping): string {
@@ -233,7 +459,8 @@ export function RuntimePanel({
 
   async function handleCopyLogs() {
     if (lines.length === 0) return
-    if (!(await copyToClipboard(lines.join("\n")))) return
+    const plain = lines.map((l) => l.replace(ANSI_STRIP_RE, "")).join("\n")
+    if (!(await copyToClipboard(plain))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
@@ -257,16 +484,16 @@ export function RuntimePanel({
         selectedService)
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Sub-services & Published Ports */}
-      <section className="shrink-0 border-b border-border bg-background">
-        <div className="flex items-center justify-between gap-3 px-6 py-2.5">
-          <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-            <span>
-              {targetType === "kubernetes" ? "Pods & ports" : "Services & ports"}
-            </span>
-            <span className="font-mono text-xs text-muted-foreground">
-              ({services.length})
+    <div className="grid h-full min-h-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-4 overflow-hidden bg-muted/20 p-4 sm:p-5 lg:grid-cols-[260px_minmax(0,1fr)] lg:grid-rows-1 xl:grid-cols-[280px_minmax(0,1fr)]">
+      {/* Left column: Containers / Pods cards */}
+      <section className="flex min-h-0 flex-col gap-3">
+        <div className="flex shrink-0 items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              {targetType === "kubernetes" ? "Pods" : "Containers"}
+            </h2>
+            <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
+              {services.length}
             </span>
           </div>
           <Button
@@ -274,6 +501,7 @@ export function RuntimePanel({
             variant="ghost"
             size="sm"
             onClick={() => void fetchRuntime()}
+            className="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
           >
             <RefreshCw className="size-3.5" />
             Refresh
@@ -281,73 +509,102 @@ export function RuntimePanel({
         </div>
 
         {servicesError ? (
-          <div className="border-t border-border px-6 py-3 text-sm text-destructive">
+          <div className="rounded-xl border border-destructive/30 bg-destructive/8 px-4 py-3 text-sm text-destructive">
             {servicesError}
           </div>
         ) : loadingServices ? (
-          <div className="border-t border-border px-6 py-4 text-sm text-muted-foreground">
+          <div className="rounded-xl border border-border bg-background px-4 py-5 text-sm text-muted-foreground">
             Inspecting runtime services...
           </div>
         ) : services.length === 0 ? (
-          <div className="border-t border-border px-6 py-4 text-sm text-muted-foreground">
+          <div className="rounded-xl border border-dashed border-border bg-background/60 px-4 py-5 text-sm text-muted-foreground">
             No containers or workloads found yet. Deploy this project to start
             services.
           </div>
         ) : (
-          <ul className="max-h-56 divide-y divide-border overflow-y-auto border-t border-border">
+          <ul className="max-h-60 min-h-0 space-y-3 overflow-y-auto pr-0.5 lg:max-h-none lg:flex-1">
             {services.map((svc) => {
               const filterKey =
                 targetType === "kubernetes" ? svc.container_name : svc.name
               const isLogSelected = selectedService === filterKey
+              const status = serviceStatusMeta(svc)
+              const detailText =
+                svc.status_text &&
+                svc.status_text.toLowerCase() !== status.label.toLowerCase()
+                  ? svc.status_text
+                  : ""
+
               return (
                 <li
                   key={`${svc.name}-${svc.container_name}`}
-                  className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-sm"
+                  className={cn(
+                    "flex flex-col gap-2 rounded-xl border bg-background p-3 transition-colors",
+                    isLogSelected
+                      ? "border-foreground/30 ring-1 ring-foreground/10"
+                      : "border-border",
+                  )}
                 >
-                  <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        aria-label={svc.health || svc.state}
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          serviceDotClass(svc),
-                        )}
-                      />
-                      <span className="font-mono font-medium text-foreground">
-                        {svc.name}
-                      </span>
-                    </div>
-                    <span className="text-xs text-muted-foreground">
-                      {svc.status_text || svc.state}
-                    </span>
-                    {svc.image ? (
-                      <span
-                        title={svc.image}
-                        className="max-w-xs truncate font-mono text-xs text-muted-foreground"
-                      >
-                        {svc.image}
-                      </span>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {svc.ports.map((p) => {
-                      const label = formatDockerPort(p)
-                      const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
-                      const isCopied = copiedPortKey === portKey
-                      const canOpenLink =
-                        Boolean(p.published_port) && p.protocol !== "udp"
-                      return (
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate font-mono text-sm font-semibold text-foreground">
+                          {svc.name}
+                        </span>
                         <span
-                          key={portKey}
                           className={cn(
-                            "inline-flex items-center overflow-hidden rounded-md border font-mono text-xs",
-                            p.published_port
-                              ? "border-border bg-muted/40 text-foreground"
-                              : "border-border/70 text-muted-foreground",
+                            "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium",
+                            status.badgeClass,
                           )}
                         >
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              status.dotClass,
+                            )}
+                          />
+                          {status.label}
+                        </span>
+                      </div>
+
+                      <div className="space-y-0.5 text-xs text-muted-foreground">
+                        {svc.image ? (
+                          <div
+                            title={svc.image}
+                            className="truncate font-mono text-foreground/75"
+                          >
+                            {svc.image}
+                          </div>
+                        ) : null}
+                        {detailText ? <div>{detailText}</div> : null}
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      variant={isLogSelected ? "secondary" : "outline"}
+                      size="sm"
+                      onClick={() =>
+                        setSelectedService(
+                          isLogSelected ? ALL_SERVICES : filterKey,
+                        )
+                      }
+                      className="h-7 shrink-0 px-2.5 text-xs"
+                    >
+                      <Terminal className="size-3.5" />
+                      {isLogSelected ? "Filtering" : "Logs"}
+                    </Button>
+                  </div>
+
+                  {svc.ports.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
+                      {svc.ports.map((p) => {
+                        const label = formatDockerPort(p)
+                        const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
+                        const isCopied = copiedPortKey === portKey
+                        return (
                           <button
+                            key={portKey}
                             type="button"
                             onClick={() => void handleCopyPort(portKey, label)}
                             title={
@@ -355,43 +612,22 @@ export function RuntimePanel({
                                 ? `Copied ${label}`
                                 : `Click to copy ${label}`
                             }
-                            className="inline-flex cursor-pointer items-center gap-1 px-2 py-0.5 transition-colors hover:bg-muted"
+                            className={cn(
+                              "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors hover:bg-muted",
+                              p.published_port
+                                ? "border-border bg-muted/40 text-foreground"
+                                : "border-border/70 text-muted-foreground",
+                            )}
                           >
                             <span>{label}</span>
                             {isCopied ? (
                               <Check className="size-3 text-teal-600 dark:text-teal-400" />
                             ) : null}
                           </button>
-                          {canOpenLink && p.published_port ? (
-                            <a
-                              href={portLinkHref(p.published_port)}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label={`Open ${portLinkHref(p.published_port)}`}
-                              title={`Open ${portLinkHref(p.published_port)}`}
-                              className="inline-flex items-center border-l border-border px-1.5 py-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                            >
-                              <ExternalLink className="size-3" />
-                            </a>
-                          ) : null}
-                        </span>
-                      )
-                    })}
-
-                    <Button
-                      type="button"
-                      variant={isLogSelected ? "secondary" : "ghost"}
-                      size="sm"
-                      onClick={() =>
-                        setSelectedService(
-                          isLogSelected ? ALL_SERVICES : filterKey,
                         )
-                      }
-                    >
-                      <Terminal className="size-3.5" />
-                      Logs
-                    </Button>
-                  </div>
+                      })}
+                    </div>
+                  ) : null}
                 </li>
               )
             })}
@@ -399,13 +635,13 @@ export function RuntimePanel({
         )}
       </section>
 
-      {/* Live Service Logs Terminal */}
-      <section className="flex min-h-0 flex-1 flex-col bg-zinc-950 text-zinc-100">
+      {/* Right column: Full-height Live Logs Terminal */}
+      <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 text-zinc-100 shadow-xs">
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-4 py-2">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2 text-sm text-zinc-200">
-              <Terminal className="size-4 text-zinc-400" />
-              <span className="font-medium">Live logs</span>
+            <div className="flex items-center gap-2 text-xs font-medium text-zinc-200">
+              <Terminal className="size-3.5 text-zinc-400" />
+              <span>Logs</span>
             </div>
 
             <Select
@@ -417,7 +653,7 @@ export function RuntimePanel({
               <SelectTrigger
                 size="sm"
                 aria-label="Filter logs by service"
-                className="min-w-[150px] border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
+                className="h-7 min-w-[140px] border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
               >
                 <SelectValue>{selectedLabel}</SelectValue>
               </SelectTrigger>
@@ -461,7 +697,7 @@ export function RuntimePanel({
               size="sm"
               disabled={projectState === "inactive"}
               onClick={() => setPaused((p) => !p)}
-              className="text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
             >
               {paused ? (
                 <>
@@ -481,7 +717,7 @@ export function RuntimePanel({
               size="sm"
               disabled={lines.length === 0}
               onClick={() => setLines([])}
-              className="text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
             >
               <Trash2 className="size-3.5" />
               Clear
@@ -492,7 +728,7 @@ export function RuntimePanel({
               size="sm"
               disabled={lines.length === 0}
               onClick={handleCopyLogs}
-              className="text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+              className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
             >
               {copied ? (
                 <>
@@ -518,13 +754,17 @@ export function RuntimePanel({
         <pre
           ref={logBoxRef}
           onScroll={handleLogScroll}
-          className="min-h-0 flex-1 overflow-auto p-4 font-mono text-sm leading-6 text-zinc-200 whitespace-pre-wrap"
+          className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-5 text-zinc-200 whitespace-pre-wrap break-words"
         >
-          {projectState === "inactive"
-            ? "Deploy this project to stream live container logs."
-            : lines.length === 0
-              ? "Waiting for log output..."
-              : lines.join("\n")}
+          {projectState === "inactive" ? (
+            <span className="text-zinc-500">
+              Deploy this project to stream live container logs.
+            </span>
+          ) : lines.length === 0 ? (
+            <span className="text-zinc-500">Waiting for log output...</span>
+          ) : (
+            lines.map((line, i) => <LogLine key={i} line={line} />)
+          )}
         </pre>
       </section>
     </div>
