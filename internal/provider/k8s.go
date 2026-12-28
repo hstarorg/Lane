@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,7 +183,7 @@ func (e *K8sExecutor) dumpVerifyDiagnostics(ctx context.Context, ns, projectName
 	defer cancel()
 
 	logLine("[verify] recent namespace events:")
-	if out, err := exec.CommandContext(diagCtx, "kubectl", "get", "events", "-n", ns, "--sort-by=.lastTimestamp").CombinedOutput(); err == nil {
+	if out, err := newChildCommand(diagCtx, "kubectl", "get", "events", "-n", ns, "--sort-by=.lastTimestamp").CombinedOutput(); err == nil {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 		if len(lines) > 20 {
 			lines = lines[len(lines)-20:]
@@ -213,22 +212,22 @@ func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 	switch req.Action {
 	case ActionRestart:
 		args := []string{"rollout", "restart", "deployment,statefulset", "-n", ns, "-l", selector}
-		out, err := exec.CommandContext(ctx, "kubectl", args...).CombinedOutput()
+		out, err := newChildCommand(ctx, "kubectl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
 		}
 		return nil
 
 	case ActionStop:
-		out, err := exec.CommandContext(ctx, "kubectl", "scale", "deployment,statefulset", "--replicas=0", "-n", ns, "-l", selector).CombinedOutput()
+		out, err := newChildCommand(ctx, "kubectl", "scale", "deployment,statefulset", "--replicas=0", "-n", ns, "-l", selector).CombinedOutput()
 		if err != nil && !strings.Contains(strings.ToLower(string(out)), "no objects passed") {
 			return fmt.Errorf("kubectl stop scale: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
 		// Suspend any project CronJobs so scheduled jobs do not fire while stopped.
-		cjOut, err := exec.CommandContext(ctx, "kubectl", "get", "cronjob", "-n", ns, "-l", selector, "-o", "name").CombinedOutput()
+		cjOut, err := newChildCommand(ctx, "kubectl", "get", "cronjob", "-n", ns, "-l", selector, "-o", "name").CombinedOutput()
 		if err == nil {
 			for _, name := range strings.Fields(string(cjOut)) {
-				if pOut, pErr := exec.CommandContext(ctx, "kubectl", "patch", name, "-n", ns, "--type=merge", "-p", `{"spec":{"suspend":true}}`).CombinedOutput(); pErr != nil {
+				if pOut, pErr := newChildCommand(ctx, "kubectl", "patch", name, "-n", ns, "--type=merge", "-p", `{"spec":{"suspend":true}}`).CombinedOutput(); pErr != nil {
 					return fmt.Errorf("kubectl suspend %s: %s (%w)", name, strings.TrimSpace(string(pOut)), pErr)
 				}
 			}
@@ -238,7 +237,7 @@ func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 	case ActionDown:
 		// Explicitly exclude PersistentVolumeClaims to preserve user data.
 		args := []string{"delete", k8sManagedResources, "-n", ns, "-l", selector, "--ignore-not-found=true"}
-		out, err := exec.CommandContext(ctx, "kubectl", args...).CombinedOutput()
+		out, err := newChildCommand(ctx, "kubectl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
 		}
@@ -258,7 +257,7 @@ func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([
 	}
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	selector := k8sLabelProject + "=" + req.ProjectName
-	podOut, err := exec.CommandContext(ctx, "kubectl", "get", "pods", "-n", ns, "-l", selector, "-o", "json").CombinedOutput()
+	podOut, err := newChildCommand(ctx, "kubectl", "get", "pods", "-n", ns, "-l", selector, "-o", "json").CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("kubectl get pods: %s (%w)", strings.TrimSpace(string(podOut)), err)
 	}
@@ -292,7 +291,7 @@ func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([
 
 	// Best-effort Service port lookup for NodePort/ClusterIP display.
 	var svcPorts []PortMapping
-	if svcOut, err := exec.CommandContext(ctx, "kubectl", "get", "svc", "-n", ns, "-l", selector, "-o", "json").Output(); err == nil {
+	if svcOut, err := newChildCommand(ctx, "kubectl", "get", "svc", "-n", ns, "-l", selector, "-o", "json").Output(); err == nil {
 		var svcList struct {
 			Items []struct {
 				Spec struct {

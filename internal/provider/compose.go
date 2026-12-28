@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -154,7 +153,7 @@ func (e *ComposeExecutor) RunAction(ctx context.Context, req ActionRequest) erro
 	default:
 		return fmt.Errorf("unsupported action %q", req.Action)
 	}
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := newChildCommand(ctx, "docker", args...)
 	if _, err := os.Stat(dir); err == nil {
 		cmd.Dir = dir
 	}
@@ -185,7 +184,7 @@ func (e *ComposeExecutor) InspectServices(ctx context.Context, req ActionRequest
 		return nil, err
 	}
 	dir := e.projectDir(req.ProjectName)
-	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", req.ProjectName, "ps", "--all", "--format", "json")
+	cmd := newChildCommand(ctx, "docker", "compose", "-p", req.ProjectName, "ps", "--all", "--format", "json")
 	if _, err := os.Stat(dir); err == nil {
 		cmd.Dir = dir
 	}

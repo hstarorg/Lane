@@ -142,13 +142,13 @@ func DetectLocalDocker(ctx context.Context) (db.TargetAgentInfo, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(probeCtx, "docker", "compose", "version", "--short").CombinedOutput()
+	out, err := newChildCommand(probeCtx, "docker", "compose", "version", "--short").CombinedOutput()
 	if err != nil {
 		return db.TargetAgentInfo{}, false
 	}
 	composeVer := strings.TrimSpace(string(out))
 
-	infoOut, err := exec.CommandContext(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput()
+	infoOut, err := newChildCommand(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput()
 	if err != nil {
 		return db.TargetAgentInfo{}, false
 	}
@@ -223,7 +223,7 @@ func hasKubectl(ctx context.Context) bool {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return exec.CommandContext(probeCtx, "kubectl", "version", "--client").Run() == nil
+	return newChildCommand(probeCtx, "kubectl", "version", "--client").Run() == nil
 }
 
 var (
@@ -305,6 +305,25 @@ func RedactSecrets(text string, secrets map[string]string) string {
 	return out
 }
 
+func sanitizedChildEnv(base []string, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		// Never expose control-plane secrets (LANE_SECRET_KEY, LANE_AGENT_TOKEN, LANE_DB, etc.) to child CLIs.
+		if strings.HasPrefix(strings.ToUpper(key), "LANE_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
+}
+
+func newChildCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = sanitizedChildEnv(os.Environ(), nil)
+	return cmd
+}
+
 func runStreamingCmd(
 	ctx context.Context,
 	dir string,
@@ -319,9 +338,7 @@ func runStreamingCmd(
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
-	}
+	cmd.Env = sanitizedChildEnv(os.Environ(), extraEnv)
 	if stdin != "" {
 		cmd.Stdin = bytes.NewBufferString(stdin)
 	}

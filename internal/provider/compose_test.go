@@ -143,3 +143,24 @@ func TestBuildComposeLogArgsAndSystemInfo(t *testing.T) {
 		t.Fatalf("unexpected CollectSystemInfo: %+v", sys)
 	}
 }
+
+func TestSanitizedChildEnvStripsLaneVars(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"HOME=/root",
+		"LANE_AGENT_TOKEN=secret-token",
+		"LANE_SECRET_KEY=master-key",
+		"LANE_DB=postgres://user:pass@db/lane",
+		"lane_custom=lower-case-leak",
+		"DOCKER_HOST=unix:///var/run/docker.sock",
+	}
+	got := sanitizedChildEnv(base, []string{"DOCKER_CONFIG=/tmp/cfg"})
+	for _, entry := range got {
+		if strings.HasPrefix(strings.ToUpper(entry), "LANE_") {
+			t.Fatalf("LANE_* env var leaked into child env: %q", entry)
+		}
+	}
+	if !slices.Contains(got, "PATH=/usr/bin") || !slices.Contains(got, "DOCKER_HOST=unix:///var/run/docker.sock") || !slices.Contains(got, "DOCKER_CONFIG=/tmp/cfg") {
+		t.Fatalf("expected non-LANE and extra env vars preserved, got %v", got)
+	}
+}
