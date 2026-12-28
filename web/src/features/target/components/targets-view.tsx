@@ -50,6 +50,9 @@ interface TargetsViewProps {
     server_url?: string
   }) => Promise<{ target: TargetRecord; token: string }>
   onRenameTarget: (targetId: number, name: string) => Promise<TargetRecord>
+  onGetToken: (
+    targetId: number,
+  ) => Promise<{ target: TargetRecord; token: string }>
   onResetToken: (
     targetId: number,
     serverUrl?: string,
@@ -63,6 +66,7 @@ export function TargetsView({
   onRefreshTargets,
   onCreateTarget,
   onRenameTarget,
+  onGetToken,
   onResetToken,
   onDeleteTarget,
 }: TargetsViewProps) {
@@ -79,6 +83,7 @@ export function TargetsView({
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loadingToken, setLoadingToken] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [copiedProjectId, setCopiedProjectId] = useState<string | null>(null)
   const copiedTimerRef = useRef<number | null>(null)
@@ -187,11 +192,33 @@ export function TargetsView({
     })
     setSelectedId(created.id)
     setIssuedToken({
+      targetId: created.id,
       targetName: created.name,
       targetType: created.target_type,
       reason: "created",
       token,
     })
+  }
+
+  async function openInstallCmd(target: TargetRecord) {
+    setLoadingToken(true)
+    setActionError(null)
+    try {
+      const { target: current, token } = await onGetToken(target.id)
+      setIssuedToken({
+        targetId: current.id,
+        targetName: current.name,
+        targetType: current.target_type,
+        reason: "view",
+        token,
+      })
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to load install command.",
+      )
+    } finally {
+      setLoadingToken(false)
+    }
   }
 
   function openRename(target: TargetRecord) {
@@ -248,13 +275,14 @@ export function TargetsView({
       )
       setResetConfirmOpen(false)
       setIssuedToken({
+        targetId: updated.id,
         targetName: updated.name,
         targetType: updated.target_type,
         reason: "reset",
         token,
       })
       setNotice(
-        `Token rotated for ${updated.name}. Previous agent sessions were disconnected.`,
+        `Secret rotated for ${updated.name}. Previous agent sessions were disconnected.`,
       )
     } catch (err) {
       setResetConfirmOpen(false)
@@ -475,19 +503,21 @@ export function TargetsView({
                             : "outline"
                         }
                         size="sm"
-                        onClick={() => openResetToken(selectedTarget)}
+                        disabled={loadingToken}
+                        onClick={() => void openInstallCmd(selectedTarget)}
                       >
-                        {selectedTarget.status === "waiting" ? (
-                          <>
-                            <Terminal className="size-3.5" />
-                            Install cmd
-                          </>
-                        ) : (
-                          <>
-                            <KeyRound className="size-3.5" />
-                            Reset token
-                          </>
-                        )}
+                        <Terminal className="size-3.5" />
+                        {loadingToken ? "Loading..." : "Install cmd"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => openResetToken(selectedTarget)}
+                        className="text-muted-foreground hover:text-foreground"
+                      >
+                        <KeyRound className="size-3.5" />
+                        Reset secret
                       </Button>
                       <Button
                         type="button"
@@ -653,9 +683,18 @@ export function TargetsView({
       />
 
       <TokenDialog
-        key={issuedToken?.token ?? "closed"}
+        key={issuedToken ? `${issuedToken.targetId}-${issuedToken.reason}-${issuedToken.token}` : "closed"}
         issued={issuedToken}
         onClose={() => setIssuedToken(null)}
+        onRequestReset={
+          issuedToken
+            ? () => {
+                const target = targets.find((t) => t.id === issuedToken.targetId)
+                setIssuedToken(null)
+                if (target) openResetToken(target)
+              }
+            : undefined
+        }
       />
 
       {/* Rename Dialog */}
@@ -706,10 +745,10 @@ export function TargetsView({
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Reset agent token for {actionTarget?.name}?
+              Reset agent secret for {actionTarget?.name}?
             </DialogTitle>
             <DialogDescription>
-              The current token is revoked immediately and any active HTTP
+              The current secret is revoked immediately and any active HTTP
               long-polling session will be disconnected with 401. You must update
               the remote agent with the newly generated token.
             </DialogDescription>
@@ -728,7 +767,7 @@ export function TargetsView({
               disabled={busy}
               onClick={handleConfirmResetToken}
             >
-              {busy ? "Resetting..." : "Reset token"}
+              {busy ? "Resetting..." : "Reset secret"}
             </Button>
           </DialogFooter>
         </DialogContent>

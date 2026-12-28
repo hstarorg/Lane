@@ -34,8 +34,9 @@ export interface TargetProjectRef {
 }
 
 export interface IssuedAgentToken {
+  targetId: number
   targetName: string
   targetType: TargetType
-  reason: "created" | "reset"
+  reason: "created" | "view" | "reset"
   token: string
 }

@@ -42,6 +42,14 @@ export async function renameTargetApi(
   return res.target
 }
 
+export function getTargetTokenApi(
+  targetId: number,
+): Promise<{ target: TargetSummary; token: string }> {
+  return apiFetch<{ target: TargetSummary; token: string }>(
+    `/api/v1/targets/${targetId}/token`,
+  )
+}
+
 export function resetTargetTokenApi(
   targetId: number,
   serverUrl?: string,

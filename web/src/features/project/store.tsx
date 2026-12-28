@@ -18,6 +18,7 @@ import {
   listRecentReleases,
   listTargets,
   renameTargetApi,
+  getTargetTokenApi,
   resetTargetTokenApi,
   runProjectActionApi,
   updateProjectApi,
@@ -379,6 +380,12 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const getTargetToken = useCallback(
+    (targetId: number): Promise<{ target: TargetSummary; token: string }> =>
+      getTargetTokenApi(targetId),
+    [],
+  )
+
   const resetTargetToken = useCallback(
     async (
       targetId: number,
@@ -421,6 +428,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       deleteProject,
       createTarget,
       renameTarget,
+      getTargetToken,
       resetTargetToken,
       deleteTarget,
     }),
@@ -446,6 +454,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       deleteProject,
       createTarget,
       renameTarget,
+      getTargetToken,
       resetTargetToken,
       deleteTarget,
     ],

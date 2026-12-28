@@ -8,6 +8,7 @@ export function TargetsRoute() {
     refreshTargets,
     createTarget,
     renameTarget,
+    getTargetToken,
     resetTargetToken,
     deleteTarget,
   } = useProjectStore()
@@ -19,6 +20,7 @@ export function TargetsRoute() {
       onRefreshTargets={refreshTargets}
       onCreateTarget={createTarget}
       onRenameTarget={renameTarget}
+      onGetToken={getTargetToken}
       onResetToken={resetTargetToken}
       onDeleteTarget={deleteTarget}
     />

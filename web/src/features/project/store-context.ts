@@ -60,6 +60,9 @@ export interface ProjectStoreValue {
     input: CreateTargetInput,
   ) => Promise<{ target: TargetSummary; token: string }>
   renameTarget: (targetId: number, name: string) => Promise<TargetSummary>
+  getTargetToken: (
+    targetId: number,
+  ) => Promise<{ target: TargetSummary; token: string }>
   resetTargetToken: (
     targetId: number,
     serverUrl?: string,
