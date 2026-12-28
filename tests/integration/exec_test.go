@@ -272,6 +272,35 @@ func TestContainerWebSocketExecLocalAndRemoteAgent(t *testing.T) {
 	}
 	decodeJSON(t, rec, &targetResp)
 
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
+		"display_name": "Remote App",
+		"target_type":  "docker_compose",
+		"target_id":    targetResp.Target.ID,
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create remote project = %d %s", rec.Code, rec.Body.String())
+	}
+	var remoteProj struct {
+		Project project.ProjectView `json:"project"`
+	}
+	decodeJSON(t, rec, &remoteProj)
+
+	// Offline/un-upgraded remote agent returns a readable WS error frame instead of an opaque handshake failure.
+	offConn, _, err := websocket.Dial(dialCtx, wsBase+"/api/v1/projects/"+remoteProj.Project.Name+"/exec?service=web&shell=sh", &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Cookie": []string{cookie.String()},
+			"Origin": []string{ts.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial offline remote exec ws: %v", err)
+	}
+	msgType, raw, err = offConn.Read(dialCtx)
+	_ = offConn.CloseNow()
+	if err != nil || msgType != websocket.MessageText || !strings.Contains(string(raw), `"type":"error"`) {
+		t.Fatalf("expected readable WS error frame for offline agent, got (%v, %q, %v)", msgType, string(raw), err)
+	}
+
 	agentCtx, stopAgent := context.WithCancel(ctx)
 	agentDone := make(chan error, 1)
 	go func() {
@@ -304,19 +333,6 @@ func TestContainerWebSocketExecLocalAndRemoteAgent(t *testing.T) {
 	if !hub.IsOnline(targetResp.Target.ID) {
 		t.Fatalf("remote agent did not come online")
 	}
-
-	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
-		"display_name": "Remote App",
-		"target_type":  "docker_compose",
-		"target_id":    targetResp.Target.ID,
-	}, cookie, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create remote project = %d %s", rec.Code, rec.Body.String())
-	}
-	var remoteProj struct {
-		Project project.ProjectView `json:"project"`
-	}
-	decodeJSON(t, rec, &remoteProj)
 
 	remoteCtx, remoteCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer remoteCancel()

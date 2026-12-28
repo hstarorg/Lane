@@ -201,28 +201,45 @@ func handleExec(svc *Service) echo.HandlerFunc {
 		rowsVal, _ := strconv.Atoi(c.QueryParam("rows"))
 		cols, rows := provider.ClampExecSize(uint16(max(0, colsVal)), uint16(max(0, rowsVal)))
 
-		session := auth.CurrentSession(c)
-		execSess, execCtx, cleanup, err := svc.OpenExec(c.Request().Context(), session.ID, name, ExecOpenInput{
+		in := ExecOpenInput{
 			Service:   c.QueryParam("service"),
 			Container: c.QueryParam("container"),
 			Shell:     c.QueryParam("shell"),
 			Cols:      cols,
 			Rows:      rows,
-		})
-		if err != nil {
-			return err
 		}
-		defer func() {
-			_ = execSess.Close()
-			cleanup()
-		}()
+		// Reject invalid request parameters with HTTP 400 before upgrading to WebSocket.
+		if _, err := provider.ValidateExecRequest(provider.ExecRequest{
+			ProjectName: name,
+			Service:     in.Service,
+			Container:   in.Container,
+			Shell:       in.Shell,
+			Cols:        in.Cols,
+			Rows:        in.Rows,
+		}); err != nil {
+			return errs.BadRequest(err.Error())
+		}
 
+		// Upgrade first (enforces same-origin 403) so runtime/agent errors can be sent as readable WS frames.
 		conn, err := websocket.Accept(c.Response(), c.Request(), nil)
 		if err != nil {
 			return nil
 		}
 		defer func() { _ = conn.CloseNow() }()
 		conn.SetReadLimit(64 << 10)
+
+		session := auth.CurrentSession(c)
+		execSess, execCtx, cleanup, err := svc.OpenExec(c.Request().Context(), session.ID, name, in)
+		if err != nil {
+			msg, _ := json.Marshal(map[string]string{"type": "error", "message": err.Error()})
+			_ = conn.Write(c.Request().Context(), websocket.MessageText, msg)
+			_ = conn.Close(websocket.StatusNormalClosure, "exec open failed")
+			return nil
+		}
+		defer func() {
+			_ = execSess.Close()
+			cleanup()
+		}()
 
 		slog.Info("container exec session opened",
 			"event", "project.exec_open",
