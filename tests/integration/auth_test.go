@@ -322,6 +322,59 @@ func TestAuthSessionsKickAndChangePassword(t *testing.T) {
 	}
 }
 
+func TestAuthLoginRateLimit(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	uiFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<!doctype html>")}}
+	srv := server.New(database, uiFS, "test-auth-ratelimit")
+	auth.RegisterRoutes(srv.Group("/api/v1"), auth.NewService(database))
+
+	// Exhaust the per-IP burst (10) from 127.0.0.1 using fast-failing empty credentials.
+	for i := range 10 {
+		rec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+			"username": "",
+			"password": "",
+		}, nil, nil)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: status = %d, want 401", i+1, rec.Code)
+		}
+	}
+
+	// 11th rapid attempt from the same IP is rejected with 429 Too Many Requests.
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, nil)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("11th attempt: status = %d %s, want 429", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected Retry-After header on 429 response")
+	}
+	var errResp struct {
+		Code string `json:"code"`
+	}
+	decodeJSON(t, rec, &errResp)
+	if errResp.Code != "too_many_requests" {
+		t.Fatalf("error code = %q, want too_many_requests", errResp.Code)
+	}
+
+	// A different client IP keeps its own independent bucket.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"username":"","password":""}`))
+	req.RemoteAddr = "198.51.100.7:43210"
+	req.Header.Set("Content-Type", "application/json")
+	otherRec := httptest.NewRecorder()
+	srv.ServeHTTP(otherRec, req)
+	if otherRec.Code != http.StatusUnauthorized {
+		t.Fatalf("different IP status = %d, want 401", otherRec.Code)
+	}
+}
+
 func doJSON(h http.Handler, method, target string, payload any, cookie *http.Cookie, headers map[string]string) *httptest.ResponseRecorder {
 	var body bytes.Buffer
 	if payload != nil {

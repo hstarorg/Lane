@@ -9,8 +9,9 @@ var (
 	ErrBadRequest   = errors.New("bad request")
 	ErrUnauthorized = errors.New("unauthorized")
 	ErrForbidden    = errors.New("forbidden")
-	ErrNotFound     = errors.New("not found")
-	ErrConflict     = errors.New("conflict")
+	ErrNotFound        = errors.New("not found")
+	ErrConflict        = errors.New("conflict")
+	ErrTooManyRequests = errors.New("too many requests")
 )
 
 type Error struct {
@@ -46,4 +47,8 @@ func NotFound(msg string) *Error {
 
 func Conflict(msg string) *Error {
 	return &Error{HTTPStatus: http.StatusConflict, Code: "conflict", Message: msg, Kind: ErrConflict}
+}
+
+func TooManyRequests(msg string) *Error {
+	return &Error{HTTPStatus: http.StatusTooManyRequests, Code: "too_many_requests", Message: msg, Kind: ErrTooManyRequests}
 }

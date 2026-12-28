@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHashAndVerifyPassword(t *testing.T) {
@@ -37,5 +38,51 @@ func TestHashAndVerifyPassword(t *testing.T) {
 		if _, err := VerifyPassword("anything", bad); !errors.Is(err, ErrInvalidHash) {
 			t.Fatalf("VerifyPassword(%q) err = %v, want ErrInvalidHash", bad, err)
 		}
+	}
+}
+
+func TestArgonConcurrencySemaphoreBoundsParallelHashes(t *testing.T) {
+	hash, err := HashPassword("bounded-memory-test")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+
+	// Fill all concurrency slots to prove VerifyPassword blocks until a slot frees.
+	for range argonMaxConcurrency {
+		argonSem <- struct{}{}
+	}
+	released := false
+	defer func() {
+		if !released {
+			for range argonMaxConcurrency {
+				<-argonSem
+			}
+		}
+	}()
+
+	done := make(chan bool, 1)
+	go func() {
+		ok, err := VerifyPassword("bounded-memory-test", hash)
+		done <- (err == nil && ok)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("VerifyPassword completed while Argon2id semaphore was full")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	for range argonMaxConcurrency {
+		<-argonSem
+	}
+	released = true
+
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("expected VerifyPassword to succeed after semaphore release")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("VerifyPassword did not complete after semaphore release")
 	}
 }
