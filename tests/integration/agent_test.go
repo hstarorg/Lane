@@ -2,10 +2,13 @@ package integration_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -228,4 +231,330 @@ func TestRemoteAgentEndToEndReleaseActionsAndGuards(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for parked agent to exit after reset-token")
 	}
+}
+
+type blockingAgentExecutor struct {
+	stubExecutor
+	logsStarted  chan struct{}
+	logsCanceled chan struct{}
+	orderedLines int
+}
+
+func (e *blockingAgentExecutor) RunStep(_ context.Context, req provider.ReleaseRequest, stepKey string, onLog func(string)) error {
+	if stepKey == "apply" && e.orderedLines > 0 {
+		for i := range e.orderedLines {
+			onLog(fmt.Sprintf("line-%03d", i))
+		}
+		return nil
+	}
+	return e.stubExecutor.RunStep(context.Background(), req, stepKey, onLog)
+}
+
+func (e *blockingAgentExecutor) StreamLogs(ctx context.Context, _ provider.LogRequest, onLine func(string)) error {
+	onLine("stream-ready")
+	select {
+	case e.logsStarted <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	select {
+	case e.logsCanceled <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func TestRemoteAgentConcurrencyOrderingCancelAndDisconnect(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("agent-p0-secret", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+
+	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	logStream := release.NewLiveLogStream()
+
+	srv := server.New(database, nil, "test-agent-p0")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	authSvc.SetSessionKickHook(logStream.KickSession)
+	targetSvc := target.NewService(database, secretKey, hub)
+	projectSvc := project.NewService(database, secretKey, locker, hub, nil, nil)
+	authSvc.SetSessionKickHook(projectSvc.KickSession)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, nil, nil, logStream)
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	// Create two remote targets: targetA (primary) and targetB (for cross-target event isolation check).
+	createTarget := func(name string) (target.TargetView, string) {
+		rec := doJSON(srv, http.MethodPost, "/api/v1/targets", map[string]string{
+			"name":        name,
+			"target_type": "docker_compose",
+			"server_url":  ts.URL,
+		}, cookie, nil)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST /targets %s = %d %s", name, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Target target.TargetView `json:"target"`
+			Token  string            `json:"token"`
+		}
+		decodeJSON(t, rec, &out)
+		return out.Target, out.Token
+	}
+
+	targetA, tokenA := createTarget("edge-a")
+	_, tokenB := createTarget("edge-b")
+
+	startAgent := func(parent context.Context, token, instanceID string, execImpl provider.Executor) (context.CancelFunc, <-chan error) {
+		aCtx, cancel := context.WithCancel(parent)
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- provider.RunAgent(aCtx, provider.AgentConfig{
+				Token:        token,
+				InstanceID:   instanceID,
+				PollTimeout:  300 * time.Millisecond,
+				Capabilities: []db.TargetType{db.TargetTypeDockerCompose},
+				AgentInfo: &db.TargetAgentInfo{
+					Hostname: "edge-host",
+					OS:       "linux",
+					Arch:     "amd64",
+				},
+				ComposeExec: execImpl,
+			})
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if hub.IsOnline(targetA.ID) {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !hub.IsOnline(targetA.ID) {
+			t.Fatalf("agent %s did not come online", instanceID)
+		}
+		return cancel, errCh
+	}
+
+	execA := &blockingAgentExecutor{
+		logsStarted:  make(chan struct{}, 1),
+		logsCanceled: make(chan struct{}, 1),
+		orderedLines: 120,
+	}
+	stopA, errChA := startAgent(ctx, tokenA, "inst-a1", execA)
+	defer stopA()
+
+	// Create a project assigned to targetA.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":          "conc-app",
+		"display_name":  "Concurrent App",
+		"target_type":   "docker_compose",
+		"target_id":     targetA.ID,
+		"manifest_yaml": "services:\n  app:\n    image: nginx:alpine\n",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /projects = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Start a long-lived StreamLogs command; keep it running while executing inspect, release, and action concurrently.
+	logCtx, cancelLogs := context.WithCancel(ctx)
+	var logMu sync.Mutex
+	var receivedLogLines []string
+	logDone := make(chan error, 1)
+	go func() {
+		logDone <- projectSvc.StreamLogs(logCtx, 1, "conc-app", "", 100, func(line string) {
+			logMu.Lock()
+			receivedLogLines = append(receivedLogLines, line)
+			logMu.Unlock()
+		})
+	}()
+
+	select {
+	case <-execA.logsStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for remote StreamLogs to start")
+	}
+
+	// 2. While logs are streaming, inspect MUST succeed immediately without deadlocking.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/conc-app/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("concurrent GET /runtime while streaming logs = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. While logs are streaming, a full 5-step release with 120 log lines MUST succeed and preserve strict FIFO order.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/conc-app/releases", map[string]string{
+		"version": "1.0.0",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("concurrent POST /releases = %d %s", rec.Code, rec.Body.String())
+	}
+	var relResp struct {
+		Release release.ReleaseView `json:"release"`
+	}
+	decodeJSON(t, rec, &relResp)
+
+	var finalRel release.ReleaseView
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		rec = doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/releases/%d", relResp.Release.ID), nil, cookie, nil)
+		decodeJSON(t, rec, &relResp)
+		finalRel = relResp.Release
+		if finalRel.Status == db.ReleaseStatusSucceeded || finalRel.Status == db.ReleaseStatusFailed {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if finalRel.Status != db.ReleaseStatusSucceeded {
+		t.Fatalf("concurrent release status = %s, want succeeded (%+v)", finalRel.Status, finalRel)
+	}
+	var applyLog string
+	for _, st := range finalRel.Steps {
+		if st.StepKey == "apply" {
+			applyLog = st.LogText
+		}
+	}
+	gotLines := strings.Split(applyLog, "\n")
+	if len(gotLines) != execA.orderedLines {
+		t.Fatalf("apply step got %d log lines, want %d", len(gotLines), execA.orderedLines)
+	}
+	for i, line := range gotLines {
+		want := fmt.Sprintf("line-%03d", i)
+		if line != want {
+			t.Fatalf("apply log line[%d] = %q, want %q (out of order)", i, line, want)
+		}
+	}
+
+	// 4. While logs are streaming, runtime action MUST also succeed.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/conc-app/actions/restart", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("concurrent POST /actions/restart = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Cross-target spoofing check: targetB posting Done for targetA's command must be ignored.
+	_, secretB := decodeTokenForTest(t, tokenB)
+	spoofCmdID := "spoof-watch-test"
+	spoofDone := make(chan provider.AgentEvent, 1)
+	if err := hub.Enqueue(targetA.ID, provider.AgentCommand{ID: spoofCmdID, Kind: "inspect", Payload: provider.ActionRequest{ProjectName: "conc-app"}}, func(ev provider.AgentEvent) {
+		if ev.Done {
+			spoofDone <- ev
+		}
+	}); err != nil {
+		t.Fatalf("enqueue spoof watch: %v", err)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/agent/events", map[string]any{
+		"events": []provider.AgentEvent{{CommandID: spoofCmdID, Error: "forged-by-b", Done: true}},
+	}, nil, map[string]string{"Authorization": "Bearer " + secretB})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("spoof POST /agent/events = %d", rec.Code)
+	}
+	select {
+	case ev := <-spoofDone:
+		if ev.Error == "forged-by-b" {
+			t.Fatalf("targetB successfully spoofed event for targetA command")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected targetA to complete inspect command normally")
+	}
+
+	// 6. Canceling StreamLogs delivers cancel immediately to the remote executor.
+	cancelLogs()
+	select {
+	case <-execA.logsCanceled:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("timed out waiting for remote StreamLogs cancellation")
+	}
+	if err := <-logDone; err != nil {
+		t.Fatalf("StreamLogs after cancel returned error: %v", err)
+	}
+
+	// 7. Graceful shutdown calls /api/v1/agent/disconnect and marks target offline immediately (0ms, no 45s lease ghost).
+	stopA()
+	select {
+	case err := <-errChA:
+		if err != nil {
+			t.Fatalf("graceful agent shutdown returned err: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for graceful agent shutdown")
+	}
+	if hub.IsOnline(targetA.ID) {
+		t.Fatalf("expected targetA offline immediately after graceful shutdown")
+	}
+
+	// 8. Replacement agent with a new instance ID connects immediately without 409 conflict.
+	execA2 := &blockingAgentExecutor{
+		logsStarted:  make(chan struct{}, 1),
+		logsCanceled: make(chan struct{}, 1),
+	}
+	stopA2, errChA2 := startAgent(ctx, tokenA, "inst-a2", execA2)
+	defer stopA2()
+
+	// 9. Resetting token while StreamLogs is in-flight immediately fails the stream and kicks the agent with 401.
+	logErrCh := make(chan error, 1)
+	go func() {
+		logErrCh <- projectSvc.StreamLogs(ctx, 2, "conc-app", "", 50, func(string) {})
+	}()
+	select {
+	case <-execA2.logsStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for second StreamLogs to start")
+	}
+
+	rec = doJSON(srv, http.MethodPost, fmt.Sprintf("/api/v1/targets/%d/reset-token", targetA.ID), map[string]string{}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reset-token = %d %s", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case err := <-logErrCh:
+		if err == nil || !strings.Contains(err.Error(), "disconnected") {
+			t.Fatalf("expected StreamLogs to abort with disconnected error, got %v", err)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatalf("StreamLogs hung after target token reset")
+	}
+	select {
+	case err := <-errChA2:
+		if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+			t.Fatalf("expected agent kicked with HTTP 401 during active logs, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for agent exit after token reset")
+	}
+}
+
+func decodeTokenForTest(t *testing.T, tok string) (string, string) {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(tok)
+	if err != nil {
+		t.Fatalf("decode token: %v", err)
+	}
+	var p struct {
+		ServerURL string `json:"server_url"`
+		Secret    string `json:"secret"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatalf("unmarshal token: %v", err)
+	}
+	return p.ServerURL, p.Secret
 }
