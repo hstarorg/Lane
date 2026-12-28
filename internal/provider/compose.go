@@ -30,6 +30,9 @@ type ComposeExecutor struct {
 }
 
 func NewComposeExecutor(workDir string) *ComposeExecutor {
+	if abs, err := filepath.Abs(workDir); err == nil {
+		workDir = abs
+	}
 	return &ComposeExecutor{workDir: workDir}
 }
 
@@ -84,7 +87,7 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 		defer func() { _ = os.Remove(tmpEnv) }()
 
 		logLine(fmt.Sprintf("[prepare] validating compose.yaml and .env (%d env vars, %d secrets masked)...", len(req.EnvVars), len(req.Secrets)))
-		if err := e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "--env-file", tmpEnv, "-f", tmpCompose, "config", "--quiet"); err != nil {
+		if err := e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "--env-file", filepath.Base(tmpEnv), "-f", filepath.Base(tmpCompose), "config", "--quiet"); err != nil {
 			return err
 		}
 		if err := os.Rename(tmpCompose, filepath.Join(dir, "compose.yaml")); err != nil {

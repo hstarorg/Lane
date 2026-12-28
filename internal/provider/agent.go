@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -30,6 +31,7 @@ const (
 	maxEventLineBytes          = 64 << 10  // 64 KiB cap per log line
 	maxCommandPayloadBytes     = 8 << 20   // 8 MiB cap on decoded command response from server
 	eventBufferSize            = 512
+	agentDialTimeout           = 8 * time.Second
 	eventPostTimeout           = 10 * time.Second
 	shutdownDrainTimeout       = 5 * time.Second
 	disconnectTimeout          = 3 * time.Second
@@ -904,6 +906,11 @@ func probeAgentWithRetry(ctx context.Context, agentVersion, workDir, hostnameOve
 
 func newAgentHTTPClient(caCertPath string, insecureSkipVerify bool) (*http.Client, func(), error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = (&net.Dialer{
+		Timeout:   agentDialTimeout,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	tr.TLSHandshakeTimeout = agentDialTimeout
 	if caCertPath != "" || insecureSkipVerify {
 		tlsCfg := &tls.Config{
 			MinVersion:         tls.VersionTLS12,

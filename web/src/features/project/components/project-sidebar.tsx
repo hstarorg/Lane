@@ -82,9 +82,11 @@ export function ProjectSidebar({
               const dotClass =
                 project.state === "running"
                   ? "bg-teal-600 dark:bg-teal-400"
-                  : project.state === "stopped"
-                    ? "bg-amber-500 dark:bg-amber-400"
-                    : "bg-muted-foreground/40"
+                  : project.state === "unhealthy"
+                    ? "bg-destructive"
+                    : project.state === "stopped"
+                      ? "bg-amber-500 dark:bg-amber-400"
+                      : "bg-muted-foreground/40"
 
               return (
                 <li key={project.id}>

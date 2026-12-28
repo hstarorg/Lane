@@ -61,7 +61,7 @@ func (s *Service) Initialized(ctx context.Context) (bool, error) {
 	return exists, nil
 }
 
-func (s *Service) Setup(ctx context.Context, username, password string) (*db.User, *db.Session, string, error) {
+func (s *Service) Setup(ctx context.Context, username, password string, meta SessionMeta) (*db.User, *db.Session, string, error) {
 	cleanUser, err := validateUsername(username)
 	if err != nil {
 		return nil, nil, "", err
@@ -105,11 +105,14 @@ func (s *Service) Setup(ctx context.Context, username, password string) (*db.Use
 		if _, err := tx.NewInsert().Model(user).Exec(ctx); err != nil {
 			return db.WrapErr(err)
 		}
+		if meta.LastSeenAt.IsZero() {
+			meta.LastSeenAt = now
+		}
 		uid := user.ID
 		session = &db.Session{
 			UserID:    &uid,
 			TokenHash: tokenHash,
-			Data:      map[string]any{},
+			Data:      meta.toDataMap(),
 			ExpiresAt: now.Add(SessionTTL),
 			CreatedAt: now,
 		}
@@ -124,7 +127,7 @@ func (s *Service) Setup(ctx context.Context, username, password string) (*db.Use
 	return user, session, rawToken, nil
 }
 
-func (s *Service) Login(ctx context.Context, username, password, prevToken string) (*db.User, *db.Session, string, error) {
+func (s *Service) Login(ctx context.Context, username, password, prevToken string, meta SessionMeta) (*db.User, *db.Session, string, error) {
 	cleanUser := strings.TrimSpace(username)
 	if cleanUser == "" || password == "" || len(password) > maxPasswordLen {
 		return nil, nil, "", errs.Unauthorized("invalid username or password")
@@ -148,11 +151,14 @@ func (s *Service) Login(ctx context.Context, username, password, prevToken strin
 	rawToken := rand.Text()
 	tokenHash := hashToken(rawToken)
 	now := time.Now().UTC()
+	if meta.LastSeenAt.IsZero() {
+		meta.LastSeenAt = now
+	}
 	uid := user.ID
 	session := &db.Session{
 		UserID:    &uid,
 		TokenHash: tokenHash,
-		Data:      map[string]any{},
+		Data:      meta.toDataMap(),
 		ExpiresAt: now.Add(SessionTTL),
 		CreatedAt: now,
 	}
@@ -202,6 +208,28 @@ func (s *Service) Authenticate(ctx context.Context, rawToken string) (*db.Sessio
 		return nil, nil, fmt.Errorf("lookup user: %w", err)
 	}
 	return session, user, nil
+}
+
+func (s *Service) TouchSession(ctx context.Context, session *db.Session, meta SessionMeta) {
+	if session == nil || !shouldTouchSession(session.Data, meta) {
+		return
+	}
+	nextData := make(map[string]any, len(session.Data)+6)
+	for k, v := range session.Data {
+		nextData[k] = v
+	}
+	for k, v := range meta.toDataMap() {
+		nextData[k] = v
+	}
+	updated := &db.Session{ID: session.ID, Data: nextData}
+	if _, err := s.db.NewUpdate().
+		Model(updated).
+		Column("data").
+		WherePK().
+		Exec(ctx); err != nil {
+		return
+	}
+	session.Data = nextData
 }
 
 func (s *Service) Logout(ctx context.Context, rawToken string) error {

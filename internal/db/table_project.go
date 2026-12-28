@@ -9,9 +9,10 @@ import (
 type ProjectState string
 
 const (
-	ProjectStateInactive ProjectState = "inactive"
-	ProjectStateRunning  ProjectState = "running"
-	ProjectStateStopped  ProjectState = "stopped"
+	ProjectStateInactive  ProjectState = "inactive"
+	ProjectStateRunning   ProjectState = "running"
+	ProjectStateUnhealthy ProjectState = "unhealthy"
+	ProjectStateStopped   ProjectState = "stopped"
 )
 
 type Project struct {

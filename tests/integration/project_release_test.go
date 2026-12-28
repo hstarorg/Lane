@@ -496,6 +496,48 @@ func TestRuntimeTargetResolutionAndStateReconciliation(t *testing.T) {
 		t.Fatalf("expected active release target local-docker running, got %+v", snap)
 	}
 
+	// Simulate crash-looping restarting container -> reconciles to unhealthy (not green running) and allows stop.
+	restarting := []provider.ServiceRuntime{{
+		Name:          "app",
+		ContainerName: projectID + "-app-1",
+		State:         "restarting",
+		StatusText:    "Restarting (0) 5 seconds ago",
+	}}
+	execStub.servicesOverride = &restarting
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runtime restarting = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &snap)
+	if snap.State != db.ProjectStateUnhealthy || snap.CurrentReleaseID == nil {
+		t.Fatalf("expected reconciled unhealthy state for restarting container, got %+v", snap)
+	}
+
+	// Unhealthy container with healthcheck failing or partial stack exit also reconciles to unhealthy.
+	partial := []provider.ServiceRuntime{
+		{Name: "app", ContainerName: projectID + "-app-1", State: "running", StatusText: "Up 2 minutes"},
+		{Name: "worker", ContainerName: projectID + "-worker-1", State: "exited", StatusText: "Exited (1) 5 seconds ago"},
+	}
+	execStub.servicesOverride = &partial
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runtime partial = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &snap)
+	if snap.State != db.ProjectStateUnhealthy {
+		t.Fatalf("expected unhealthy state for partial stack failure, got %+v", snap)
+	}
+
+	// Stop action must be permitted when project is unhealthy (to break restart loops).
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/actions/stop", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /actions/stop on unhealthy = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &projResp)
+	if projResp.Project.State != db.ProjectStateStopped {
+		t.Fatalf("expected stopped after stopping unhealthy project, got %+v", projResp.Project)
+	}
+
 	// Simulate external stop (all containers exited) -> state reconciles to stopped while keeping current_release_id.
 	exited := []provider.ServiceRuntime{{Name: "app", ContainerName: projectID + "-app-1", State: "exited"}}
 	execStub.servicesOverride = &exited

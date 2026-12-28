@@ -1,7 +1,7 @@
 export type TargetType = "docker_compose" | "kubernetes"
 export type TargetMode = "local" | "agent"
 export type TargetStatus = "online" | "waiting" | "offline"
-export type ProjectState = "inactive" | "running" | "stopped"
+export type ProjectState = "inactive" | "running" | "unhealthy" | "stopped"
 export type ReleaseStatus =
   | "pending"
   | "running"

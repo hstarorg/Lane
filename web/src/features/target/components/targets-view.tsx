@@ -28,11 +28,13 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { copyToClipboard } from "@/lib/utils"
 import { formatLastSeen } from "../install"
-import type {
-  IssuedAgentToken,
-  TargetProjectRef,
-  TargetRecord,
-  TargetType,
+import {
+  targetStatusDotClass,
+  targetStatusLabel,
+  type IssuedAgentToken,
+  type TargetProjectRef,
+  type TargetRecord,
+  type TargetType,
 } from "../types"
 import { CreateTargetDialog } from "./create-target-dialog"
 import { TargetStatusBadge } from "./target-status-badge"
@@ -432,17 +434,13 @@ export function TargetsView({
               <ul className="flex gap-1 overflow-x-auto pb-1 md:flex-col md:overflow-visible md:pb-0">
                 {filteredTargets.map((target) => {
                   const isActive = selectedTarget?.id === target.id
-                  const dotClass =
-                    target.status === "online"
-                      ? "bg-teal-600 dark:bg-teal-400"
-                      : target.status === "waiting"
-                        ? "bg-sky-500"
-                        : "bg-destructive"
+                  const statusTitle = targetStatusLabel(target.status)
 
                   return (
                     <li key={target.id} className="shrink-0 md:shrink">
                       <button
                         type="button"
+                        title={statusTitle}
                         onClick={() => setSelectedId(target.id)}
                         className={cn(
                           "flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors",
@@ -452,10 +450,10 @@ export function TargetsView({
                         )}
                       >
                         <span
-                          aria-label={target.status}
+                          aria-label={statusTitle}
                           className={cn(
                             "size-2 shrink-0 rounded-full",
-                            dotClass,
+                            targetStatusDotClass(target.status),
                           )}
                         />
                         <span className="min-w-0 flex-1 truncate font-mono">
@@ -529,22 +527,42 @@ export function TargetsView({
                         <Pencil className="size-3.5" />
                         Rename
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={!canDelete}
-                        title={
-                          attached.length > 0
-                            ? "Reassign attached projects before deleting"
-                            : "Delete target"
+                      <span
+                        className={cn(
+                          "group relative inline-flex",
+                          !canDelete && "cursor-not-allowed",
+                        )}
+                        tabIndex={!canDelete ? 0 : undefined}
+                        aria-describedby={
+                          !canDelete ? "delete-target-reason" : undefined
                         }
-                        onClick={() => openDelete(selectedTarget)}
-                        className="text-muted-foreground hover:text-destructive"
                       >
-                        <Trash2 className="size-3.5" />
-                        Delete
-                      </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={!canDelete}
+                          onClick={() => openDelete(selectedTarget)}
+                          className="text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="size-3.5" />
+                          Delete
+                        </Button>
+                        {!canDelete && attached.length > 0 ? (
+                          <span
+                            id="delete-target-reason"
+                            role="tooltip"
+                            className="pointer-events-none absolute right-0 bottom-full z-20 mb-2 w-max max-w-60 rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                          >
+                            Cannot delete: {attached.length}{" "}
+                            {attached.length === 1
+                              ? "project is"
+                              : "projects are"}{" "}
+                            still assigned to this target. Reassign or delete{" "}
+                            {attached.length === 1 ? "it" : "them"} first.
+                          </span>
+                        ) : null}
+                      </span>
                     </div>
                   ) : null}
                 </div>
@@ -622,9 +640,11 @@ export function TargetsView({
                                   "size-2 shrink-0 rounded-full",
                                   project.state === "running"
                                     ? "bg-teal-600 dark:bg-teal-400"
-                                    : project.state === "stopped"
-                                      ? "bg-amber-500"
-                                      : "bg-muted-foreground/40",
+                                    : project.state === "unhealthy"
+                                      ? "bg-destructive"
+                                      : project.state === "stopped"
+                                        ? "bg-amber-500"
+                                        : "bg-muted-foreground/40",
                                 )}
                               />
                               <Link

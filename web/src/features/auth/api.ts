@@ -23,8 +23,15 @@ export interface SystemInfo {
 export interface SessionItem {
   id: number
   created_at: string
+  last_seen_at: string
   expires_at: string
   is_current: boolean
+  device: string
+  device_type: "desktop" | "mobile" | "tablet" | "unknown" | string
+  os: string
+  browser: string
+  ip: string
+  location: string
 }
 
 export function getAuthStatus(signal?: AbortSignal): Promise<AuthStatus> {
