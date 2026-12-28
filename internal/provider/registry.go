@@ -200,7 +200,12 @@ func MergeRedactSecrets(secrets map[string]string, registries []RegistryAuth) ma
 // TestRegistryAuth verifies connectivity and credentials against a Docker/OCI v2 registry.
 // By default it requires verified HTTPS; when auth.IsInsecure is true it allows self-signed TLS and plain HTTP fallback.
 func TestRegistryAuth(ctx context.Context, auth RegistryAuth) error {
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	if auth.IsInsecure {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in per registry
@@ -211,6 +216,13 @@ func TestRegistryAuth(ctx context.Context, auth RegistryAuth) error {
 }
 
 func testRegistryAuthWithClient(ctx context.Context, client *http.Client, auth RegistryAuth) error {
+	if client.CheckRedirect == nil {
+		cloned := *client
+		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &cloned
+	}
 	server, err := NormalizeRegistryServer(auth.Server)
 	if err != nil {
 		return err

@@ -851,5 +851,11 @@ func newAgentHTTPClient(caCertPath string, insecureSkipVerify bool) (*http.Clien
 		tr.TLSClientConfig = tlsCfg
 	}
 	// Timeouts are enforced per-request via context so long-polls and short event POSTs do not share one limit.
-	return &http.Client{Transport: tr}, tr.CloseIdleConnections, nil
+	// Never follow redirects automatically so Authorization Bearer tokens cannot leak on downgrade or subdomain hops.
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, tr.CloseIdleConnections, nil
 }

@@ -302,4 +302,51 @@ func TestTestRegistryAuthBearerAndBasic(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("expected self-signed TLS registry to succeed when IsInsecure=true, got: %v", err)
 	}
+
+	// 6. Redirects on registry auth and agent client MUST NOT be followed with credentials.
+	leakedAuth := false
+	sinkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leakedAuth = true
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sinkSrv.Close()
+
+	redirReg := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="redir"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		http.Redirect(w, r, sinkSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirReg.Close()
+
+	if err := testRegistryAuthWithClient(context.Background(), redirReg.Client(), RegistryAuth{
+		Server:   strings.TrimPrefix(redirReg.URL, "https://"),
+		Username: "admin",
+		Password: "secret",
+	}); err == nil {
+		t.Fatalf("expected redirect during basic auth to be rejected")
+	}
+	if leakedAuth {
+		t.Fatalf("TestRegistryAuth leaked Authorization header across HTTP redirect")
+	}
+
+	agentClient, closeClient, err := newAgentHTTPClient("", true)
+	if err != nil {
+		t.Fatalf("newAgentHTTPClient: %v", err)
+	}
+	defer closeClient()
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, redirReg.URL+"/api/v1/agent/poll", nil)
+	req.Header.Set("Authorization", "Bearer agent-secret")
+	resp, err := agentClient.Do(req)
+	if err != nil {
+		t.Fatalf("agent client request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || leakedAuth {
+		t.Fatalf("expected agent client to refuse redirect (status=%d, leaked=%v)", resp.StatusCode, leakedAuth)
+	}
 }
