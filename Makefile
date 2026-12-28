@@ -7,7 +7,7 @@ LDFLAGS  := -s -w -X 'main.version=$(VERSION)'
 
 .DEFAULT_GOAL := help
 
-.PHONY: help deps dev dev-server dev-web build build-web build-server build-linux test lint clean
+.PHONY: help deps dev dev-server dev-web dev-agent build build-web build-server build-linux test lint clean
 
 help: ## 显示所有可用 Make 命令
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -26,6 +26,11 @@ dev-server: ## 单独启动后端开发服务 (:8080；本机有 air 则热重�
 
 dev-web: ## 单独启动前端 Vite 8 HMR 开发服务器 (:5173)
 	pnpm --dir $(WEB_DIR) dev
+
+dev-agent: ## 本地免发版启动远端 Agent 联调 (用法: make dev-agent TOKEN=<token>)
+	@test -n "$(TOKEN)" || (echo "Error: TOKEN is required (usage: make dev-agent TOKEN=<token>)" && exit 1)
+	@mkdir -p tmp/agent-projects
+	go run ./cmd/$(APP_NAME) -agent -token "$(TOKEN)" -work-dir tmp/agent-projects
 
 dev: ## 并行启动前后端开发环境 (Ctrl+C 信号直达子进程，不残留端口占用)
 	@# shortcut: runs a static Go binary without live-reload when air is absent, install air or restart make dev after .go edits

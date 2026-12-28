@@ -848,4 +848,34 @@ func TestRemoteAgentP2ProtocolCapabilitiesTLSAndCommands(t *testing.T) {
 	if emptyIDPoll.Code != http.StatusConflict {
 		t.Fatalf("empty instance_id /agent/poll while active = %d, want 409", emptyIDPoll.Code)
 	}
+
+	// 7. CheckAgent verifies one-shot handshake & cleans up session immediately (no 45s ghost lease).
+	stopAgent2()
+	// Wait briefly for agent2 graceful disconnect.
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !hub.IsOnline(targetResp.Target.ID) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := provider.CheckAgent(ctx, provider.AgentConfig{
+		Token:        targetResp.Token,
+		CACertPath:   caPath,
+		Capabilities: []db.TargetType{db.TargetTypeDockerCompose},
+		AgentInfo:    &db.TargetAgentInfo{Hostname: "check-host"},
+	}); err != nil {
+		t.Fatalf("CheckAgent failed: %v", err)
+	}
+	if hub.IsOnline(targetResp.Target.ID) {
+		t.Fatalf("CheckAgent should disconnect immediately after probe")
+	}
+	if err := provider.CheckAgent(ctx, provider.AgentConfig{
+		Token:        targetResp.Token,
+		CACertPath:   caPath,
+		Capabilities: []db.TargetType{db.TargetTypeKubernetes},
+		AgentInfo:    &db.TargetAgentInfo{Hostname: "check-mismatch"},
+	}); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("expected CheckAgent capability mismatch 400, got %v", err)
+	}
 }

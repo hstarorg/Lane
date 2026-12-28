@@ -98,118 +98,27 @@ func DecodeAgentToken(raw string) (serverURL string, secret string, err error) {
 }
 
 func RunAgent(ctx context.Context, cfg AgentConfig) error {
-	tokServer, secret, err := DecodeAgentToken(cfg.Token)
-	if err != nil {
-		return err
-	}
-	serverURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
-	if serverURL == "" {
-		serverURL = tokServer
-	}
-	if serverURL == "" {
-		return errors.New("server URL is missing (pass -server or use a self-contained token)")
-	}
-
-	workDir := strings.TrimSpace(cfg.WorkDir)
-	if workDir == "" {
-		if st, err := os.Stat("/var/lib/lane"); err == nil && st.IsDir() {
-			workDir = "/var/lib/lane/projects"
-		} else {
-			workDir = "data/projects"
-		}
-	}
-
-	instanceID := strings.TrimSpace(cfg.InstanceID)
-	if instanceID == "" {
-		buf := make([]byte, 12)
-		_, _ = rand.Read(buf)
-		instanceID = hex.EncodeToString(buf)
-	}
-
-	ver := cfg.Version
-	if ver == "" {
-		ver = "dev"
-	}
-
-	var info db.TargetAgentInfo
-	var caps []db.TargetType
-	if cfg.AgentInfo != nil && cfg.Capabilities != nil {
-		info = *cfg.AgentInfo
-		caps = cfg.Capabilities
-	} else {
-		probedInfo, probedCaps := probeAgentWithRetry(ctx, ver, workDir, cfg.Hostname, cfg.Capabilities == nil)
-		info = probedInfo
-		if cfg.AgentInfo != nil {
-			info = *cfg.AgentInfo
-		}
-		if cfg.Capabilities != nil {
-			caps = cfg.Capabilities
-		} else {
-			caps = probedCaps
-		}
-	}
-
-	if info.ProtocolVersion == 0 {
-		info.ProtocolVersion = AgentProtocolVersion
-	}
-	if len(info.SupportedCommands) == 0 {
-		info.SupportedCommands = SupportedAgentCommands()
-	}
-
-	pollTimeout := cfg.PollTimeout
-	if pollTimeout <= 0 || pollTimeout > DefaultPollTimeout {
-		pollTimeout = DefaultPollTimeout
-	}
-	client := cfg.HTTPClient
-	if client == nil {
-		var closeClient func()
-		client, closeClient, err = newAgentHTTPClient(cfg.CACertPath, cfg.InsecureSkipVerify)
-		if err != nil {
-			return err
-		}
-		defer closeClient()
-	}
-	if cfg.InsecureSkipVerify {
-		slog.Warn("agent TLS certificate verification disabled via -insecure-skip-verify")
-	}
-
-	composeExec := cfg.ComposeExec
-	if composeExec == nil {
-		composeExec = NewComposeExecutor(workDir)
-	}
-	k8sExec := cfg.K8sExec
-	if k8sExec == nil {
-		k8sExec = NewK8sExecutor()
-	}
-
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
 
-	a := &agentRunner{
-		serverURL:   serverURL,
-		secret:      secret,
-		instanceID:  instanceID,
-		pollTimeout: pollTimeout,
-		info:        info,
-		caps:        caps,
-		client:      client,
-		composeExec: composeExec,
-		k8sExec:     k8sExec,
-		sem:         make(chan struct{}, maxConcurrentAgentCommands),
-		activeCmds:  make(map[string]context.CancelFunc),
-		stopRun:     stopRun,
+	a, closeClient, err := newAgentRunner(runCtx, cfg, stopRun, true)
+	if err != nil {
+		return err
 	}
+	defer closeClient()
 
 	slog.Info("lane agent started",
-		"server", serverURL,
-		"hostname", info.Hostname,
-		"capabilities", caps,
-		"work_dir", info.WorkDir,
-		"instance_id", instanceID,
+		"server", a.serverURL,
+		"hostname", a.info.Hostname,
+		"capabilities", a.caps,
+		"work_dir", a.info.WorkDir,
+		"instance_id", a.instanceID,
 	)
 
 	backoff := 500 * time.Millisecond
 	conflictAttempts := 0
+	everConnected := false
+	connected := false
 	var exitErr error
 
 pollLoop:
@@ -220,6 +129,7 @@ pollLoop:
 		}
 		cmd, status, err := a.pollOnce(runCtx)
 		if err != nil {
+			connected = false
 			if runCtx.Err() != nil {
 				exitErr = a.getAuthErr()
 				break
@@ -256,6 +166,22 @@ pollLoop:
 
 		backoff = 500 * time.Millisecond
 		conflictAttempts = 0
+		if !connected {
+			if !everConnected {
+				slog.Info("lane agent connected",
+					"server", a.serverURL,
+					"hostname", a.info.Hostname,
+					"protocol", a.info.ProtocolVersion,
+				)
+				everConnected = true
+			} else {
+				slog.Info("lane agent reconnected",
+					"server", a.serverURL,
+					"hostname", a.info.Hostname,
+				)
+			}
+			connected = true
+		}
 		if cmd != nil {
 			if cmd.Kind == "cancel" {
 				a.handleCancelCommand(*cmd)
@@ -267,6 +193,145 @@ pollLoop:
 
 	a.shutdown(exitErr == nil)
 	return exitErr
+}
+
+// CheckAgent validates token decoding, TLS settings, local runtime capabilities, and server handshake once.
+func CheckAgent(ctx context.Context, cfg AgentConfig) error {
+	if cfg.PollTimeout <= 0 || cfg.PollTimeout > 500*time.Millisecond {
+		cfg.PollTimeout = 100 * time.Millisecond
+	}
+	if strings.TrimSpace(cfg.InstanceID) == "" {
+		buf := make([]byte, 8)
+		_, _ = rand.Read(buf)
+		cfg.InstanceID = "check-" + hex.EncodeToString(buf)
+	}
+
+	a, closeClient, err := newAgentRunner(ctx, cfg, nil, false)
+	if err != nil {
+		return err
+	}
+	defer closeClient()
+
+	slog.Info("checking agent connectivity",
+		"server", a.serverURL,
+		"hostname", a.info.Hostname,
+		"capabilities", a.caps,
+		"runtime", a.info.RuntimeVersion,
+	)
+
+	_, _, err = a.pollOnce(ctx)
+	if err != nil {
+		return err
+	}
+	// Disconnect immediately so the one-shot probe does not leave a 45s online ghost session.
+	a.sendDisconnect()
+	slog.Info("agent check passed",
+		"server", a.serverURL,
+		"hostname", a.info.Hostname,
+		"capabilities", a.caps,
+		"protocol", a.info.ProtocolVersion,
+	)
+	return nil
+}
+
+func newAgentRunner(ctx context.Context, cfg AgentConfig, stopRun context.CancelFunc, retryProbe bool) (*agentRunner, func(), error) {
+	tokServer, secret, err := DecodeAgentToken(cfg.Token)
+	if err != nil {
+		return nil, nil, err
+	}
+	serverURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	if serverURL == "" {
+		serverURL = tokServer
+	}
+	if serverURL == "" {
+		return nil, nil, errors.New("server URL is missing (pass -server or use a self-contained token)")
+	}
+
+	workDir := strings.TrimSpace(cfg.WorkDir)
+	if workDir == "" {
+		if st, err := os.Stat("/var/lib/lane"); err == nil && st.IsDir() {
+			workDir = "/var/lib/lane/projects"
+		} else {
+			workDir = "data/projects"
+		}
+	}
+
+	instanceID := strings.TrimSpace(cfg.InstanceID)
+	if instanceID == "" {
+		buf := make([]byte, 12)
+		_, _ = rand.Read(buf)
+		instanceID = hex.EncodeToString(buf)
+	}
+
+	ver := cfg.Version
+	if ver == "" {
+		ver = "dev"
+	}
+
+	var info db.TargetAgentInfo
+	var caps []db.TargetType
+	if cfg.AgentInfo != nil && cfg.Capabilities != nil {
+		info = *cfg.AgentInfo
+		caps = cfg.Capabilities
+	} else {
+		probedInfo, probedCaps := probeAgentWithRetry(ctx, ver, workDir, cfg.Hostname, retryProbe && cfg.Capabilities == nil)
+		info = probedInfo
+		if cfg.AgentInfo != nil {
+			info = *cfg.AgentInfo
+		}
+		if cfg.Capabilities != nil {
+			caps = cfg.Capabilities
+		} else {
+			caps = probedCaps
+		}
+	}
+
+	if info.ProtocolVersion == 0 {
+		info.ProtocolVersion = AgentProtocolVersion
+	}
+	if len(info.SupportedCommands) == 0 {
+		info.SupportedCommands = SupportedAgentCommands()
+	}
+
+	pollTimeout := cfg.PollTimeout
+	if pollTimeout <= 0 || pollTimeout > DefaultPollTimeout {
+		pollTimeout = DefaultPollTimeout
+	}
+	closeClient := func() {}
+	client := cfg.HTTPClient
+	if client == nil {
+		client, closeClient, err = newAgentHTTPClient(cfg.CACertPath, cfg.InsecureSkipVerify)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if cfg.InsecureSkipVerify {
+		slog.Warn("agent TLS certificate verification disabled via -insecure-skip-verify")
+	}
+
+	composeExec := cfg.ComposeExec
+	if composeExec == nil {
+		composeExec = NewComposeExecutor(workDir)
+	}
+	k8sExec := cfg.K8sExec
+	if k8sExec == nil {
+		k8sExec = NewK8sExecutor()
+	}
+
+	return &agentRunner{
+		serverURL:   serverURL,
+		secret:      secret,
+		instanceID:  instanceID,
+		pollTimeout: pollTimeout,
+		info:        info,
+		caps:        caps,
+		client:      client,
+		composeExec: composeExec,
+		k8sExec:     k8sExec,
+		sem:         make(chan struct{}, maxConcurrentAgentCommands),
+		activeCmds:  make(map[string]context.CancelFunc),
+		stopRun:     stopRun,
+	}, closeClient, nil
 }
 
 func isPermanentPollStatus(status int) bool {

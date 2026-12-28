@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -26,11 +27,13 @@ import (
 var version = "dev"
 
 type Config struct {
+	ShowVersion   bool
 	Addr          string
 	Env           string
 	LogLevel      string
 	DB            string
 	Agent         bool
+	AgentCheck    bool
 	AgentToken    string
 	AgentServer   string
 	AgentWorkDir  string
@@ -42,11 +45,13 @@ type Config struct {
 func LoadConfig(args []string) (Config, error) {
 	fs := flag.NewFlagSet("lane", flag.ContinueOnError)
 	var cfg Config
+	fs.BoolVar(&cfg.ShowVersion, "version", false, "Print version and exit")
 	fs.StringVar(&cfg.Addr, "addr", envOr("LANE_ADDR", ":8080"), "HTTP listen address")
 	fs.StringVar(&cfg.Env, "env", envOr("LANE_ENV", "dev"), "Environment (dev|prod)")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr("LANE_LOG_LEVEL", "info"), "Log level (debug|info|warn|error)")
 	fs.StringVar(&cfg.DB, "db", envOr("LANE_DB", "data/lane.db"), "PostgreSQL URL (postgres://...) or SQLite file path")
 	fs.BoolVar(&cfg.Agent, "agent", envBool("LANE_AGENT"), "Run as outbound remote execution agent")
+	fs.BoolVar(&cfg.AgentCheck, "check", false, "Run a one-shot connectivity and capability check in -agent mode and exit")
 	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
 	fs.StringVar(&cfg.AgentServer, "server", os.Getenv("LANE_AGENT_SERVER"), "Optional control plane URL override for -agent")
 	fs.StringVar(&cfg.AgentWorkDir, "work-dir", os.Getenv("LANE_AGENT_WORK_DIR"), "Optional project workspace directory for -agent")
@@ -62,6 +67,11 @@ func main() {
 		os.Exit(2)
 	}
 
+	if cfg.ShowVersion {
+		fmt.Printf("lane %s\n", buildVersion())
+		return
+	}
+
 	opts := &slog.HandlerOptions{Level: parseLogLevel(cfg.LogLevel)}
 	var handler slog.Handler = slog.NewTextHandler(os.Stdout, opts)
 	if cfg.Env == "prod" {
@@ -73,7 +83,7 @@ func main() {
 	defer stop()
 
 	if cfg.Agent {
-		if err := provider.RunAgent(ctx, provider.AgentConfig{
+		agentCfg := provider.AgentConfig{
 			Token:              cfg.AgentToken,
 			ServerURL:          cfg.AgentServer,
 			WorkDir:            cfg.AgentWorkDir,
@@ -81,7 +91,15 @@ func main() {
 			Version:            buildVersion(),
 			CACertPath:         cfg.AgentCACert,
 			InsecureSkipVerify: cfg.AgentInsecure,
-		}); err != nil {
+		}
+		if cfg.AgentCheck {
+			if err := provider.CheckAgent(ctx, agentCfg); err != nil {
+				slog.Error("agent check failed", "err", err)
+				os.Exit(1)
+			}
+			return
+		}
+		if err := provider.RunAgent(ctx, agentCfg); err != nil {
 			slog.Error("agent exited", "err", err)
 			os.Exit(1)
 		}
