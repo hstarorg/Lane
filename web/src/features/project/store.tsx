@@ -32,6 +32,7 @@ import {
 import { starterManifest } from "./templates"
 import type {
   Project,
+  ProjectState,
   Release,
   ReleaseStatus,
   StepStatus,
@@ -92,6 +93,28 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
     const nextTargets = await listTargets()
     setTargets(nextTargets)
   }, [])
+
+  const syncProjectRuntimeState = useCallback(
+    (
+      projectName: string,
+      state: ProjectState,
+      currentReleaseId: number | null,
+    ) => {
+      setProjects((prev) => {
+        let changed = false
+        const next = prev.map((p) => {
+          if (p.name !== projectName) return p
+          if (p.state === state && p.current_release_id === currentReleaseId) {
+            return p
+          }
+          changed = true
+          return { ...p, state, current_release_id: currentReleaseId }
+        })
+        return changed ? next : prev
+      })
+    },
+    [],
+  )
 
   useEffect(() => {
     const controller = new AbortController()
@@ -384,6 +407,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       error,
       refresh: () => refresh(),
       refreshTargets,
+      syncProjectRuntimeState,
       loadProjectReleases,
       getProjectByName,
       getTargetById,
@@ -408,6 +432,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       error,
       refresh,
       refreshTargets,
+      syncProjectRuntimeState,
       loadProjectReleases,
       getProjectByName,
       getTargetById,

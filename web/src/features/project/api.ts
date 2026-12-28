@@ -1,6 +1,7 @@
 import { apiFetch } from "@/lib/api"
 import type {
   Project,
+  ProjectState,
   Release,
   ServiceRuntime,
   TargetSummary,
@@ -169,15 +170,21 @@ export function cancelReleaseApi(releaseId: number): Promise<void> {
   })
 }
 
-export async function getProjectRuntimeApi(
+export interface RuntimeSnapshot {
+  services: ServiceRuntime[]
+  state: ProjectState
+  target_name?: string
+  current_release_id: number | null
+}
+
+export function getProjectRuntimeApi(
   projectName: string,
   signal?: AbortSignal,
-): Promise<ServiceRuntime[]> {
-  const res = await apiFetch<{ services: ServiceRuntime[] }>(
+): Promise<RuntimeSnapshot> {
+  return apiFetch<RuntimeSnapshot>(
     `/api/v1/projects/${encodeURIComponent(projectName)}/runtime`,
     { signal },
   )
-  return res.services
 }
 
 export async function getProjectSecretsApi(

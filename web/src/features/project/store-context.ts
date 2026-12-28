@@ -1,6 +1,12 @@
 import { createContext, useContext } from "react"
 import type { UpdateProjectPayload } from "./api"
-import type { Project, Release, TargetSummary, TargetType } from "./types"
+import type {
+  Project,
+  ProjectState,
+  Release,
+  TargetSummary,
+  TargetType,
+} from "./types"
 
 export interface CreateProjectInput {
   display_name: string
@@ -25,6 +31,11 @@ export interface ProjectStoreValue {
   error: string | null
   refresh: () => Promise<void>
   refreshTargets: () => Promise<void>
+  syncProjectRuntimeState: (
+    projectName: string,
+    state: ProjectState,
+    currentReleaseId: number | null,
+  ) => void
   loadProjectReleases: (projectName: string) => Promise<void>
   getProjectByName: (name: string) => Project | undefined
   getTargetById: (id: number | null) => TargetSummary | undefined
