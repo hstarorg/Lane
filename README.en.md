@@ -15,25 +15,20 @@ Server and remote Agent share the same single binary and container image (`ghcr.
 
 ## Screenshots
 
-### Overview
-
 ![Overview](./docs/images/overview.png)
 
-### Targets
+<details>
+<summary>More screenshots (Targets / Edit / Deploy / Bash)</summary>
 
-![Targets](./docs/images/targets.png)
+| Targets | Project Editor |
+| :---: | :---: |
+| ![Targets](./docs/images/targets.png) | ![Project Editor](./docs/images/edit.png) |
 
-### Project Editor
+| Deployments & History | Interactive Bash |
+| :---: | :---: |
+| ![Deployments & History](./docs/images/deploy.png) | ![Interactive Bash](./docs/images/bash.png) |
 
-![Project Editor](./docs/images/edit.png)
-
-### Deployments & History
-
-![Deployments & History](./docs/images/deploy.png)
-
-### Interactive Container Bash
-
-![Interactive Container Bash](./docs/images/bash.png)
+</details>
 
 ## Quick Start
 

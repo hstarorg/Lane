@@ -15,25 +15,20 @@
 
 ## 界面预览
 
-### 首页概览（Overview）
-
 ![首页概览](./docs/images/overview.png)
 
-### 部署目标管理（Targets）
+<details>
+<summary>更多界面截图（Targets / Edit / Deploy / Bash）</summary>
 
-![部署目标管理](./docs/images/targets.png)
+| 部署目标管理（Targets） | 项目编辑（Edit） |
+| :---: | :---: |
+| ![部署目标管理](./docs/images/targets.png) | ![项目编辑](./docs/images/edit.png) |
 
-### 项目编排与环境变量编辑（Edit）
+| 部署进度与历史（Deploy） | 容器终端（Bash） |
+| :---: | :---: |
+| ![部署进度与历史](./docs/images/deploy.png) | ![容器终端](./docs/images/bash.png) |
 
-![项目编辑](./docs/images/edit.png)
-
-### 部署进度与历史记录（Deploy）
-
-![部署进度与历史记录](./docs/images/deploy.png)
-
-### 容器交互式终端（Bash）
-
-![容器交互式终端](./docs/images/bash.png)
+</details>
 
 ## 快速开始
 
