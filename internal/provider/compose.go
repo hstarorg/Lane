@@ -340,7 +340,10 @@ func dirIfExists(dir string) string {
 }
 
 func (e *ComposeExecutor) runCmd(ctx context.Context, dir string, extraEnv []string, secrets map[string]string, onLog func(string), name string, args ...string) error {
-	return runStreamingCmd(ctx, dir, extraEnv, "", secrets, onLog, name, args...)
+	env := make([]string, 0, len(extraEnv)+1)
+	env = append(env, "COMPOSE_ANSI=never")
+	env = append(env, extraEnv...)
+	return runStreamingCmd(ctx, dir, env, "", secrets, onLog, name, args...)
 }
 
 func (e *ComposeExecutor) verifyReadiness(ctx context.Context, dir string, req ReleaseRequest, redact map[string]string, logLine func(string)) error {

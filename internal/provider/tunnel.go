@@ -51,7 +51,10 @@ type commandWatch struct {
 	onEvent  func(AgentEvent)
 }
 
-const abruptDisconnectGrace = 5 * time.Second
+const (
+	abruptDisconnectGrace  = 5 * time.Second
+	maxQueuedAgentCommands = 64
+)
 
 // AgentHub coordinates outbound HTTP long-polling agents in memory.
 type AgentHub struct {
@@ -305,6 +308,9 @@ func (h *AgentHub) Enqueue(targetID int64, cmd AgentCommand, onEvent func(AgentE
 	}
 	if !sessionSupportsCommand(s, cmd.Kind) {
 		return errs.BadRequest("target agent does not support command \"" + cmd.Kind + "\" (please upgrade agent)")
+	}
+	if len(s.queue) >= maxQueuedAgentCommands {
+		return errs.Conflict("target agent command queue is full")
 	}
 	h.watches[cmd.ID] = &commandWatch{
 		targetID: targetID,

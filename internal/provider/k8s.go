@@ -237,7 +237,7 @@ func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 	selector := k8sLabelProject + "=" + req.ProjectName
 	switch req.Action {
 	case ActionRestart:
-		args := []string{"rollout", "restart", "deployment,statefulset", "-n", ns, "-l", selector}
+		args := []string{"rollout", "restart", "deployment,statefulset,daemonset", "-n", ns, "-l", selector}
 		out, err := newChildCommand(ctx, "kubectl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)

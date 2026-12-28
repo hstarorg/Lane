@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	maxConcurrentAgentCommands = 16
-	maxEventBatchCount         = 32
+	maxConcurrentAgentCommands   = 16
+	maxConcurrentAgentLogStreams = 8
+	maxEventBatchCount           = 32
 	maxEventBatchBytes         = 256 << 10 // 256 KiB per POST /agent/events (below server's 4 MiB BodyLimit)
 	maxEventLineBytes          = 64 << 10  // 64 KiB cap per log line
 	maxCommandPayloadBytes     = 8 << 20   // 8 MiB cap on decoded command response from server
@@ -328,7 +329,8 @@ func newAgentRunner(ctx context.Context, cfg AgentConfig, stopRun context.Cancel
 		client:      client,
 		composeExec: composeExec,
 		k8sExec:     k8sExec,
-		sem:         make(chan struct{}, maxConcurrentAgentCommands),
+		cmdSem:      make(chan struct{}, maxConcurrentAgentCommands),
+		logSem:      make(chan struct{}, maxConcurrentAgentLogStreams),
 		activeCmds:  make(map[string]context.CancelFunc),
 		stopRun:     stopRun,
 	}, closeClient, nil
@@ -354,7 +356,8 @@ type agentRunner struct {
 	composeExec Executor
 	k8sExec     Executor
 
-	sem        chan struct{}
+	cmdSem     chan struct{}
+	logSem     chan struct{}
 	wg         sync.WaitGroup
 	mu         sync.Mutex
 	activeCmds map[string]context.CancelFunc
@@ -484,8 +487,12 @@ func (a *agentRunner) handleCancelCommand(cmd wireCommand) {
 }
 
 func (a *agentRunner) dispatchCommand(runCtx context.Context, cmd wireCommand) {
+	sem := a.cmdSem
+	if cmd.Kind == "logs" {
+		sem = a.logSem
+	}
 	select {
-	case a.sem <- struct{}{}:
+	case sem <- struct{}{}:
 	default:
 		a.wg.Add(1)
 		go func() {
@@ -515,7 +522,7 @@ func (a *agentRunner) dispatchCommand(runCtx context.Context, cmd wireCommand) {
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
-		defer func() { <-a.sem }()
+		defer func() { <-sem }()
 		defer func() {
 			cancelCmd()
 			a.mu.Lock()
