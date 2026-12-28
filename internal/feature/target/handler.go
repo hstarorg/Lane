@@ -46,6 +46,10 @@ type eventsRequest struct {
 	Events []provider.AgentEvent `json:"events"`
 }
 
+type disconnectRequest struct {
+	InstanceID string `json:"instance_id"`
+}
+
 func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot := api.Group("/targets", auth.RequireAuth(authSvc))
 	prot.GET("", handleList(svc))
@@ -58,6 +62,7 @@ func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	agent := api.Group("/agent")
 	agent.POST("/poll", handleAgentPoll(svc))
 	agent.POST("/events", handleAgentEvents(svc))
+	agent.POST("/disconnect", handleAgentDisconnect(svc))
 }
 
 func handleList(svc *Service) echo.HandlerFunc {
@@ -205,11 +210,25 @@ func handleAgentEvents(svc *Service) echo.HandlerFunc {
 		}
 		canceled := false
 		for _, ev := range req.Events {
-			if svc.Hub().ReportEvent(ev) {
+			if svc.Hub().ReportEvent(t.ID, ev) {
 				canceled = true
 			}
 		}
 		return c.JSON(http.StatusOK, map[string]bool{"cancel": canceled})
+	}
+}
+
+func handleAgentDisconnect(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		secret := extractBearer(c.Request().Header.Get("Authorization"))
+		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
+		if err != nil {
+			return err
+		}
+		var req disconnectRequest
+		_ = c.Bind(&req)
+		svc.Hub().DisconnectInstance(t.ID, strings.TrimSpace(req.InstanceID))
+		return c.NoContent(http.StatusNoContent)
 	}
 }
 

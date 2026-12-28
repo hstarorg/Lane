@@ -418,14 +418,19 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 		}); err != nil {
 			return ProjectView{}, err
 		}
+		defer s.hub.Unwatch(cmd.ID)
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
 		select {
 		case ev := <-doneCh:
 			if ev.Error != "" {
 				return ProjectView{}, errs.BadRequest(ev.Error)
 			}
 		case <-ctx.Done():
+			s.hub.CancelCommand(cmd.ID)
 			return ProjectView{}, ctx.Err()
-		case <-time.After(30 * time.Second):
+		case <-timer.C:
+			s.hub.CancelCommand(cmd.ID)
 			return ProjectView{}, errs.Conflict("timed out waiting for remote agent action")
 		}
 	}
@@ -522,6 +527,9 @@ func (s *Service) InspectRuntime(ctx context.Context, name string) (RuntimeSnaps
 		}); err != nil {
 			return RuntimeSnapshot{}, err
 		}
+		defer s.hub.Unwatch(cmd.ID)
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
 		select {
 		case ev := <-doneCh:
 			if ev.Error != "" {
@@ -533,8 +541,10 @@ func (s *Service) InspectRuntime(ctx context.Context, name string) (RuntimeSnaps
 				}
 			}
 		case <-ctx.Done():
+			s.hub.CancelCommand(cmd.ID)
 			return RuntimeSnapshot{}, ctx.Err()
-		case <-time.After(15 * time.Second):
+		case <-timer.C:
+			s.hub.CancelCommand(cmd.ID)
 			return RuntimeSnapshot{}, errs.Conflict("timed out waiting for remote agent inspection")
 		}
 	}
@@ -617,16 +627,26 @@ func (s *Service) StreamLogs(
 	}); err != nil {
 		return err
 	}
+	defer s.hub.Unwatch(cmdID)
 
-	select {
-	case ev := <-doneCh:
-		if ev.Error != "" {
-			return errs.BadRequest(ev.Error)
+	liveness := time.NewTicker(15 * time.Second)
+	defer liveness.Stop()
+	for {
+		select {
+		case ev := <-doneCh:
+			if ev.Error != "" {
+				return errs.BadRequest(ev.Error)
+			}
+			return nil
+		case <-streamCtx.Done():
+			s.hub.CancelCommand(cmdID)
+			return nil
+		case <-liveness.C:
+			if !s.hub.IsOnline(targetRow.ID) {
+				s.hub.CancelCommand(cmdID)
+				return errs.Conflict("target agent went offline")
+			}
 		}
-		return nil
-	case <-streamCtx.Done():
-		s.hub.CancelCommand(cmdID)
-		return nil
 	}
 }
 

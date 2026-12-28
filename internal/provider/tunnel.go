@@ -16,8 +16,12 @@ const (
 
 type AgentCommand struct {
 	ID      string `json:"id"`
-	Kind    string `json:"kind"` // "release_step" | "action"
+	Kind    string `json:"kind"` // "release_step" | "action" | "inspect" | "logs" | "cancel"
 	Payload any    `json:"payload"`
+}
+
+type CancelCommandPayload struct {
+	CommandID string `json:"command_id"`
 }
 
 type AgentEvent struct {
@@ -34,14 +38,16 @@ type agentSession struct {
 	instanceID  string
 	expiresAt   time.Time
 	queue       []AgentCommand
-	waiterCh    chan AgentCommand
+	waiterCh    chan struct{}
 	waiterAbort context.CancelFunc
 }
 
 type commandWatch struct {
-	canceled bool
+	targetID int64
 	onEvent  func(AgentEvent)
 }
+
+const abruptDisconnectGrace = 5 * time.Second
 
 // AgentHub coordinates outbound HTTP long-polling agents in memory.
 type AgentHub struct {
@@ -123,7 +129,7 @@ func (h *AgentHub) Poll(ctx context.Context, targetID int64, timeout time.Durati
 		s.waiterAbort()
 	}
 	pollCtx, cancel := context.WithTimeout(ctx, timeout)
-	ch := make(chan AgentCommand, 1)
+	ch := make(chan struct{}, 1)
 	s.waiterCh = ch
 	s.waiterAbort = cancel
 	h.mu.Unlock()
@@ -131,40 +137,95 @@ func (h *AgentHub) Poll(ctx context.Context, targetID int64, timeout time.Durati
 	defer func() {
 		cancel()
 		h.mu.Lock()
-		if cur, ok := h.sessions[targetID]; ok && cur.waiterCh == ch {
+		if cur, ok := h.sessions[targetID]; ok && cur == s && cur.waiterCh == ch {
 			cur.waiterCh = nil
 			cur.waiterAbort = nil
-			cur.expiresAt = time.Now().Add(h.leaseTTL)
+			if ctx.Err() == nil {
+				cur.expiresAt = time.Now().Add(h.leaseTTL)
+			} else if grace := time.Now().Add(abruptDisconnectGrace); cur.expiresAt.After(grace) {
+				// Cap lease after abrupt TCP disconnect so crashed agents go offline promptly.
+				cur.expiresAt = grace
+			}
 		}
 		h.mu.Unlock()
 	}()
 
 	select {
-	case cmd, ok := <-ch:
-		if !ok {
+	case <-ch:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		cur, stillPresent := h.sessions[targetID]
+		if !stillPresent || cur != s {
 			return nil, true
 		}
+		if cur.waiterCh == ch {
+			cur.waiterCh = nil
+			cur.waiterAbort = nil
+			cur.expiresAt = time.Now().Add(h.leaseTTL)
+		}
+		if len(cur.queue) == 0 {
+			return nil, false
+		}
+		cmd := cur.queue[0]
+		cur.queue = cur.queue[1:]
 		return &cmd, false
 	case <-pollCtx.Done():
-		// Distinguish Disconnect() cancellation from normal timeout.
+		// Distinguish Disconnect() cancellation from normal timeout or client disconnect.
 		h.mu.Lock()
-		_, stillPresent := h.sessions[targetID]
+		cur, stillPresent := h.sessions[targetID]
 		h.mu.Unlock()
-		return nil, !stillPresent
+		return nil, !stillPresent || cur != s
 	}
 }
 
-// Disconnect immediately aborts any waiting long-poll and marks the target offline.
+// Disconnect immediately aborts any waiting long-poll, marks the target offline, and fails in-flight commands.
 func (h *AgentHub) Disconnect(targetID int64) {
+	h.disconnect(targetID, "", "target agent disconnected")
+}
+
+// DisconnectInstance gracefully disconnects only when the active session matches instanceID.
+func (h *AgentHub) DisconnectInstance(targetID int64, instanceID string) {
+	h.disconnect(targetID, instanceID, "target agent disconnected")
+}
+
+func (h *AgentHub) disconnect(targetID int64, instanceID, reason string) {
+	type failedWatch struct {
+		cmdID   string
+		onEvent func(AgentEvent)
+	}
+
 	h.mu.Lock()
 	s, ok := h.sessions[targetID]
+	if instanceID != "" {
+		if !ok || (s.instanceID != "" && s.instanceID != instanceID) {
+			h.mu.Unlock()
+			return
+		}
+	}
 	if ok {
 		delete(h.sessions, targetID)
 		if s.waiterAbort != nil {
 			s.waiterAbort()
 		}
 	}
+	var failed []failedWatch
+	for cmdID, w := range h.watches {
+		if w.targetID == targetID {
+			delete(h.watches, cmdID)
+			if w.onEvent != nil {
+				failed = append(failed, failedWatch{cmdID: cmdID, onEvent: w.onEvent})
+			}
+		}
+	}
 	h.mu.Unlock()
+
+	for _, fw := range failed {
+		fw.onEvent(AgentEvent{
+			CommandID: fw.cmdID,
+			Error:     reason,
+			Done:      true,
+		})
+	}
 }
 
 func (h *AgentHub) Enqueue(targetID int64, cmd AgentCommand, onEvent func(AgentEvent)) error {
@@ -174,28 +235,41 @@ func (h *AgentHub) Enqueue(targetID int64, cmd AgentCommand, onEvent func(AgentE
 	if !ok || (time.Now().After(s.expiresAt) && s.waiterCh == nil) {
 		return errs.Conflict("target agent is offline")
 	}
-	if onEvent != nil {
-		h.watches[cmd.ID] = &commandWatch{onEvent: onEvent}
-	}
-	if s.waiterCh != nil {
-		select {
-		case s.waiterCh <- cmd:
-			return nil
-		default:
-		}
+	h.watches[cmd.ID] = &commandWatch{
+		targetID: targetID,
+		onEvent:  onEvent,
 	}
 	s.queue = append(s.queue, cmd)
+	wakeWaiter(s)
 	return nil
 }
 
-func (h *AgentHub) ReportEvent(ev AgentEvent) bool {
+// Unwatch removes a command watch so timed-out or finished callers do not leak memory.
+func (h *AgentHub) Unwatch(commandID string) {
+	if commandID == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.watches, commandID)
+	h.mu.Unlock()
+}
+
+// ReportEvent delivers an agent event after verifying target ownership.
+// Returns true when the command is no longer active on the server so the agent cancels promptly.
+func (h *AgentHub) ReportEvent(targetID int64, ev AgentEvent) bool {
+	if ev.CommandID == "" {
+		return false
+	}
 	h.mu.Lock()
 	w := h.watches[ev.CommandID]
 	if w == nil {
 		h.mu.Unlock()
+		return !ev.Done
+	}
+	if w.targetID != targetID {
+		h.mu.Unlock()
 		return false
 	}
-	canceled := w.canceled
 	cb := w.onEvent
 	if ev.Done {
 		delete(h.watches, ev.CommandID)
@@ -205,13 +279,50 @@ func (h *AgentHub) ReportEvent(ev AgentEvent) bool {
 	if cb != nil {
 		cb(ev)
 	}
-	return canceled
+	return false
 }
 
+// CancelCommand detaches the caller watch and immediately signals the agent to abort the command.
 func (h *AgentHub) CancelCommand(commandID string) {
-	h.mu.Lock()
-	if w, ok := h.watches[commandID]; ok {
-		w.canceled = true
+	if commandID == "" {
+		return
 	}
-	h.mu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	w := h.watches[commandID]
+	if w == nil {
+		return
+	}
+	targetID := w.targetID
+	delete(h.watches, commandID)
+
+	s := h.sessions[targetID]
+	if s == nil {
+		return
+	}
+	// If the command has not been pulled by the agent yet, drop it from the queue directly.
+	for i, queued := range s.queue {
+		if queued.ID == commandID {
+			s.queue = append(s.queue[:i], s.queue[i+1:]...)
+			return
+		}
+	}
+	cancelCmd := AgentCommand{
+		ID:      "cancel-" + commandID,
+		Kind:    "cancel",
+		Payload: CancelCommandPayload{CommandID: commandID},
+	}
+	// Prioritize cancellation ahead of queued work so in-flight commands stop immediately.
+	s.queue = append([]AgentCommand{cancelCmd}, s.queue...)
+	wakeWaiter(s)
+}
+
+func wakeWaiter(s *agentSession) {
+	if s.waiterCh == nil {
+		return
+	}
+	select {
+	case s.waiterCh <- struct{}{}:
+	default:
+	}
 }

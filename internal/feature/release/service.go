@@ -560,18 +560,32 @@ func (s *Service) runRemoteStep(
 	}); err != nil {
 		return err
 	}
+	defer s.hub.Unwatch(cmdID)
 
-	select {
-	case ev := <-doneCh:
-		if ev.Error != "" {
-			return errors.New(ev.Error)
+	stepTimeout := time.NewTimer(5 * time.Minute)
+	defer stepTimeout.Stop()
+	liveness := time.NewTicker(15 * time.Second)
+	defer liveness.Stop()
+
+	for {
+		select {
+		case ev := <-doneCh:
+			if ev.Error != "" {
+				return errors.New(ev.Error)
+			}
+			return nil
+		case <-ctx.Done():
+			s.hub.CancelCommand(cmdID)
+			return ctx.Err()
+		case <-stepTimeout.C:
+			s.hub.CancelCommand(cmdID)
+			return errors.New("remote agent timed out during step " + stepKey)
+		case <-liveness.C:
+			if !s.hub.IsOnline(targetID) {
+				s.hub.CancelCommand(cmdID)
+				return errors.New("target agent went offline during step " + stepKey)
+			}
 		}
-		return nil
-	case <-ctx.Done():
-		s.hub.CancelCommand(cmdID)
-		return ctx.Err()
-	case <-time.After(5 * time.Minute):
-		return errors.New("remote agent timed out during step " + stepKey)
 	}
 }
 
