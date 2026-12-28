@@ -229,3 +229,12 @@ func TestParseDockerInfoOutput(t *testing.T) {
 		t.Fatalf("parseDockerInfoOutput without host = (%q, %q)", ver, host)
 	}
 }
+
+func TestComposeExecutorResolvesRelativeWorkDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	exec := NewComposeExecutor("data/projects")
+	dir := exec.projectDir("prj-demo")
+	if !filepath.IsAbs(dir) {
+		t.Fatalf("projectDir(%q) = %q, want absolute path", "prj-demo", dir)
+	}
+}
