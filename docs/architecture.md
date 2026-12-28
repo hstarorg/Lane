@@ -1,6 +1,6 @@
 # Lane 系统架构与技术选型规范
 
-> **产品需求基准**：[prd.md](../prd.md) —— 面向单人自托管的项目部署与发布平台（核心模型：**`Project`（项目）→ `Release`（5 步发布快照）→ `Target`（Docker Compose / Kubernetes 部署目标，支持本机自动内建与远端反向 Agent）**，配合数据库级在线会话即时踢人）。
+> **产品需求基准**：[prd.md](./prd.md) —— 面向单人自托管的项目部署与发布平台（核心模型：**`Project`（项目）→ `Release`（5 步发布快照）→ `Target`（Docker Compose / Kubernetes 部署目标，支持本机自动内建与远端反向 Agent）**，配合数据库级在线会话即时踢人）。
 > **交付形态**：前后端 + Agent 同仓同二进制（Single-Binary，`CGO_ENABLED=0`），默认启动控制面 Server（自动探测本机 Docker / K8s 内置目标），传 `-agent` 参数即作为远端反向连接 Agent 运行，统一通过根级 `Makefile` 编排构建。
 > **选型背景备查**：各项技术的横向对比与取舍依据归档于 [decisions.md](./decisions.md)。
 
@@ -134,7 +134,7 @@ flowchart TD
    - **`web/src/features/{auth, target, project, release}`（厚业务特性层）**：与后端 `internal/feature/*` 1:1 同词根对齐，内聚各业务域的复杂组件、YAML/`.env` 编辑器、SSE 日志终端、API 调用与 TS 类型，各 `features/*` 之间零横向互相引用。
 7. **目录单复数与根目录封顶规范**：
    - **单复数准则**：所有 Go Package 目录一律用**单数**（`cmd`、`db`、`provider`、`server`、`feature/{auth,target,project,release}`；仅避让内置 `error` 的 `errs` 例外），非 Go 包静态集合目录用**复数**（`docs/`、`migrations/`）；前端第一层分类容器用**复数**（`routes/`、`features/`、`components/`），第二层业务域名与后端一致用**单数**（`auth`、`target`、`project`、`release`）。
-   - **根目录封顶白名单**：仓库根目录仅允许存在 `AGENTS.md`、`prd.md`（或归档入 `docs/`）、`cmd/`、`internal/`、`web/`、`tests/`、`docs/`、按需交付目录 `deploy/`，以及被 `.gitignore` 忽略的 `data/`、`tmp/`、`bin/`。
+   - **根目录封顶白名单**：仓库根目录仅允许存在 `AGENTS.md`、`cmd/`、`internal/`、`web/`、`tests/`、`docs/`、按需交付目录 `deploy/`，以及被 `.gitignore` 忽略的 `data/`、`tmp/`、`bin/`。
 
 ---
 
@@ -143,14 +143,14 @@ flowchart TD
 ```text
 lane/
 ├── AGENTS.md                       # 编码原则、数据库设计规范与分层测试铁律
-├── prd.md                          # 产品需求文档（Project / Target / Release 核心规范）
 ├── Makefile                        # 唯一构建与开发编排入口（原地构建，零文件复制胶水）
 ├── Dockerfile                      # [按需] 多阶段单二进制镜像（内置静态 docker/compose CLI 支持 local-docker）
 ├── go.mod                          # Go 模块定义（含 ignore ./web/node_modules 与 ./tests/e2e/node_modules）
 ├── go.sum
 ├── .gitignore
 │
-├── docs/                           # 架构规范与决策文档（静态集合，复数）
+├── docs/                           # 产品与架构文档（静态集合，复数）
+│   ├── prd.md                      # 产品需求文档（Project / Target / Release 核心规范）
 │   ├── architecture.md             # 系统架构与技术选型规范（本文档）
 │   └── decisions.md                # 技术选型横向对比与决策记录（ADR）
 │

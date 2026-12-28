@@ -25,8 +25,9 @@ const (
 	maxExecCols        uint16 = 400
 	minExecRows        uint16 = 5
 	maxExecRows        uint16 = 150
-	maxExecInputChunk         = 32 << 10
-	remoteExecBufLimit        = 256
+	maxExecInputChunk       = 32 << 10
+	remoteExecBufLimit      = 256
+	execInputCoalesceWindow = 20 * time.Millisecond
 )
 
 type ExecRequest struct {
@@ -125,7 +126,7 @@ type ptyExecSession struct {
 	cmd       *exec.Cmd
 	ptmx      *os.File
 	closeOnce sync.Once
-	waitOnce  sync.Once
+	done      chan struct{}
 	waitErr   error
 }
 
@@ -149,10 +150,22 @@ func startPTYSession(
 		return nil, fmt.Errorf("start pty %s: %w", name, err)
 	}
 
-	s := &ptyExecSession{cmd: cmd, ptmx: ptmx}
+	s := &ptyExecSession{
+		cmd:  cmd,
+		ptmx: ptmx,
+		done: make(chan struct{}),
+	}
+	// Always reap the child process so callers that only call Close() never leave <defunct> zombies.
 	go func() {
-		<-ctx.Done()
-		_ = s.Close()
+		s.waitErr = cmd.Wait()
+		close(s.done)
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = s.Close()
+		case <-s.done:
+		}
 	}()
 	return s, nil
 }
@@ -182,9 +195,7 @@ func (s *ptyExecSession) Close() error {
 }
 
 func (s *ptyExecSession) Wait() error {
-	s.waitOnce.Do(func() {
-		s.waitErr = s.cmd.Wait()
-	})
+	<-s.done
 	return s.waitErr
 }
 
@@ -196,6 +207,12 @@ type remoteExecSession struct {
 
 	outCh   chan []byte
 	pending []byte
+
+	inMu       sync.Mutex
+	inBuf      []byte
+	inTimer    *time.Timer
+	resizeCols uint16
+	resizeRows uint16
 
 	doneOnce  sync.Once
 	doneCh    chan struct{}
@@ -273,9 +290,28 @@ func (s *remoteExecSession) handleEvent(ev AgentEvent) {
 
 func (s *remoteExecSession) finish(err error) {
 	s.doneOnce.Do(func() {
+		s.inMu.Lock()
+		if s.inTimer != nil {
+			s.inTimer.Stop()
+			s.inTimer = nil
+		}
+		s.inBuf = nil
+		s.resizeCols = 0
+		s.resizeRows = 0
+		s.inMu.Unlock()
+
 		s.doneErr = err
 		close(s.doneCh)
 	})
+}
+
+func (s *remoteExecSession) isDone() bool {
+	select {
+	case <-s.doneCh:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *remoteExecSession) Read(p []byte) (int, error) {
@@ -313,49 +349,83 @@ func (s *remoteExecSession) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	select {
-	case <-s.doneCh:
+	if s.isDone() {
 		return 0, io.ErrClosedPipe
-	default:
 	}
-	written := 0
-	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > maxExecInputChunk {
-			chunk = p[:maxExecInputChunk]
-		}
-		err := s.hub.SendControl(s.targetID, AgentCommand{
-			ID:   fmt.Sprintf("xin-%s-%d", s.cmdID, time.Now().UnixNano()),
-			Kind: "exec_input",
-			Payload: ExecInputPayload{
-				CommandID: s.cmdID,
-				DataB64:   base64.StdEncoding.EncodeToString(chunk),
-			},
-		})
-		if err != nil {
-			return written, err
-		}
-		written += len(chunk)
-		p = p[len(chunk):]
+	s.inMu.Lock()
+	defer s.inMu.Unlock()
+	if s.isDone() {
+		return 0, io.ErrClosedPipe
 	}
-	return written, nil
+
+	s.inBuf = append(s.inBuf, p...)
+	// Flush full chunks immediately so large pastes do not stall waiting on the coalesce timer.
+	for len(s.inBuf) >= maxExecInputChunk {
+		chunk := s.inBuf[:maxExecInputChunk]
+		if err := s.sendControlLocked(chunk, s.resizeCols, s.resizeRows); err != nil {
+			s.inBuf = nil
+			return 0, err
+		}
+		s.resizeCols, s.resizeRows = 0, 0
+		s.inBuf = append(s.inBuf[:0], s.inBuf[maxExecInputChunk:]...)
+	}
+	if len(s.inBuf) > 0 && s.inTimer == nil {
+		s.inTimer = time.AfterFunc(execInputCoalesceWindow, s.flushInput)
+	}
+	return len(p), nil
 }
 
 func (s *remoteExecSession) Resize(cols, rows uint16) error {
 	cols, rows = ClampExecSize(cols, rows)
-	select {
-	case <-s.doneCh:
+	if s.isDone() {
 		return io.ErrClosedPipe
-	default:
+	}
+	s.inMu.Lock()
+	defer s.inMu.Unlock()
+	if s.isDone() {
+		return io.ErrClosedPipe
+	}
+	s.resizeCols, s.resizeRows = cols, rows
+	if s.inTimer == nil {
+		s.inTimer = time.AfterFunc(execInputCoalesceWindow, s.flushInput)
+	}
+	return nil
+}
+
+func (s *remoteExecSession) flushInput() {
+	s.inMu.Lock()
+	s.inTimer = nil
+	if s.isDone() || (len(s.inBuf) == 0 && s.resizeCols == 0) {
+		s.inBuf = nil
+		s.resizeCols, s.resizeRows = 0, 0
+		s.inMu.Unlock()
+		return
+	}
+	data := s.inBuf
+	s.inBuf = nil
+	cols, rows := s.resizeCols, s.resizeRows
+	s.resizeCols, s.resizeRows = 0, 0
+	err := s.sendControlLocked(data, cols, rows)
+	s.inMu.Unlock()
+
+	if err != nil {
+		s.finish(err)
+	}
+}
+
+func (s *remoteExecSession) sendControlLocked(data []byte, cols, rows uint16) error {
+	payload := ExecInputPayload{
+		CommandID: s.cmdID,
+		Cols:      cols,
+		Rows:      rows,
+	}
+	if len(data) > 0 {
+		payload.DataB64 = base64.StdEncoding.EncodeToString(data)
 	}
 	return s.hub.SendControl(s.targetID, AgentCommand{
-		ID:   fmt.Sprintf("xrs-%s-%d", s.cmdID, time.Now().UnixNano()),
-		Kind: "exec_input",
-		Payload: ExecInputPayload{
-			CommandID: s.cmdID,
-			Cols:      cols,
-			Rows:      rows,
-		},
+		ID:      fmt.Sprintf("xin-%s-%d", s.cmdID, time.Now().UnixNano()),
+		Kind:    "exec_input",
+		Payload: payload,
 	})
 }
 

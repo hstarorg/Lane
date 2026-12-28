@@ -3,11 +3,14 @@ module github.com/hstarorg/lane
 go 1.27.4
 
 ignore (
+	./site/node_modules
 	./tests/e2e/node_modules
 	./web/node_modules
 )
 
 require (
+	github.com/coder/websocket v1.8.17
+	github.com/creack/pty v1.1.24
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/pressly/goose/v3 v3.30.2
@@ -20,8 +23,6 @@ require (
 )
 
 require (
-	github.com/coder/websocket v1.8.17 // indirect
-	github.com/creack/pty v1.1.24 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect

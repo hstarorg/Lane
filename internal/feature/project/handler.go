@@ -341,6 +341,7 @@ func handleExec(svc *Service) echo.HandlerFunc {
 	done:
 		_ = execSess.Close()
 		<-outDone
+		_ = execSess.Wait()
 		return nil
 	}
 }

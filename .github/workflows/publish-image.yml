@@ -9,15 +9,66 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: publish-image
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Validate version and release state
+        id: validate
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '$VERSION' (expected semver without leading v, e.g. 0.1.0)"
+            exit 1
+          fi
+
+          # Allow idempotent re-run only when an existing tag points to HEAD and the release is not yet published.
+          tag_ref="refs/tags/v${VERSION}"
+          remote_tags=$(git ls-remote --tags origin "$tag_ref" "${tag_ref}^{}")
+          tag_exists="false"
+          if [[ -n "$remote_tags" ]]; then
+            tag_commit=$(printf '%s\n' "$remote_tags" | awk '
+              /\^\{\}$/ { peeled=$1 }
+              !/\^\{\}$/ { direct=$1 }
+              END { print (peeled != "" ? peeled : direct) }
+            ')
+            head_commit=$(git rev-parse HEAD)
+            if [[ "$tag_commit" != "$head_commit" ]]; then
+              echo "::error::Tag v${VERSION} already exists at ${tag_commit} (HEAD is ${head_commit})"
+              exit 1
+            fi
+            tag_exists="true"
+            echo "Tag v${VERSION} already points to HEAD (${head_commit}); resuming release steps."
+          fi
+
+          release_info=$(gh api --paginate "/repos/${GITHUB_REPOSITORY}/releases" \
+            | jq -rs --arg tag "v${VERSION}" '[.[][] | select(.tag_name == $tag)] | sort_by(.draft) | first // empty | "\(.draft)\t\(.id)"')
+          draft_release_id=""
+          if [[ -n "$release_info" ]]; then
+            IFS=$'\t' read -r is_draft release_id <<< "$release_info"
+            if [[ "$is_draft" != "true" ]]; then
+              echo "::error::Release v${VERSION} is already published"
+              exit 1
+            fi
+            draft_release_id="$release_id"
+            echo "Found existing draft release #${draft_release_id} for v${VERSION}; will update it."
+          fi
+
+          echo "tag_exists=${tag_exists}" >> "$GITHUB_OUTPUT"
+          echo "draft_release_id=${draft_release_id}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -34,8 +85,77 @@ jobs:
           push: true
           provenance: false
           build-args: VERSION=${{ inputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ inputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           tags: |
             ghcr.io/hstarorg/lane:${{ inputs.version }}
             ${{ !contains(inputs.version, '-') && 'ghcr.io/hstarorg/lane:latest' || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Create and push git tag
+        if: steps.validate.outputs.tag_exists != 'true'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v${VERSION}" -m "Release v${VERSION}"
+          git push origin "refs/tags/v${VERSION}"
+
+      - name: Create or update draft release
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRAFT_RELEASE_ID: ${{ steps.validate.outputs.draft_release_id }}
+        run: |
+          set -euo pipefail
+          notes=""
+          if [[ -f CHANGELOG.md ]]; then
+            notes=$(awk -v header="## [v${VERSION}]" '
+              index($0, header) == 1 { in_section=1; next }
+              in_section && /^## \[/ { exit }
+              in_section { print }
+            ' CHANGELOG.md | awk 'NF { found=1 } found { lines[++n]=$0; if (NF) last=n } END { for (i=1; i<=last; i++) print lines[i] }')
+          fi
+
+          if [[ -z "$notes" ]]; then
+            notes=$(gh api -X POST "/repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="v${VERSION}" \
+              --jq '.body' 2>/dev/null || true)
+          fi
+
+          notes_file=$(mktemp)
+          trap 'rm -f "$notes_file"' EXIT
+          {
+            if [[ -n "$notes" ]]; then
+              printf '%s\n\n' "$notes"
+            fi
+            printf '### Docker Image\n\n```sh\ndocker pull ghcr.io/hstarorg/lane:%s\n```\n' "$VERSION"
+          } > "$notes_file"
+
+          is_prerelease="false"
+          prerelease_flag=()
+          if [[ "$VERSION" == *-* ]]; then
+            is_prerelease="true"
+            prerelease_flag=(--prerelease)
+          fi
+
+          if [[ -n "$DRAFT_RELEASE_ID" ]]; then
+            gh api -X PATCH "/repos/${GITHUB_REPOSITORY}/releases/${DRAFT_RELEASE_ID}" \
+              -f name="v${VERSION}" \
+              -F body=@"$notes_file" \
+              -F prerelease="$is_prerelease" \
+              --silent
+            echo "Updated draft release #${DRAFT_RELEASE_ID} for v${VERSION}"
+          else
+            gh release create "v${VERSION}" \
+              --draft \
+              --verify-tag \
+              --title "v${VERSION}" \
+              --notes-file "$notes_file" \
+              ${prerelease_flag[@]+"${prerelease_flag[@]}"}
+          fi

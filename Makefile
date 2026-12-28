@@ -7,7 +7,7 @@ LDFLAGS  := -s -w -X 'main.version=$(VERSION)'
 
 .DEFAULT_GOAL := help
 
-.PHONY: help deps dev dev-server dev-web dev-agent build build-web build-server build-linux test test-e2e lint clean
+.PHONY: help deps dev dev-server dev-web dev-agent site-dev site-build build build-web build-server build-linux test test-e2e lint clean
 
 help: ## 显示所有可用 Make 命令
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -27,6 +27,12 @@ dev-server: ## 单独启动后端开发服务 (:8080；本机有 air 则热重�
 
 dev-web: ## 单独启动前端 Vite 8 HMR 开发服务器 (:5173)
 	pnpm --dir $(WEB_DIR) dev
+
+site-dev: ## 启动 VitePress 官网与文档站本地预览
+	pnpm --dir site dev
+
+site-build: ## 构建 VitePress 官网静态产物至 site/.vitepress/dist
+	pnpm --dir site build
 
 dev-agent: ## 本地免发版启动远端 Agent 联调 (用法: make dev-agent TOKEN=<token>)
 	@test -n "$(TOKEN)" || (echo "Error: TOKEN is required (usage: make dev-agent TOKEN=<token>)" && exit 1)

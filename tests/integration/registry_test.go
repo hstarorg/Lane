@@ -24,13 +24,18 @@ import (
 type captureRegistryExecutor struct {
 	mu       sync.Mutex
 	captured []provider.RegistryAuth
+	failPull bool
 }
 
 func (f *captureRegistryExecutor) RunStep(_ context.Context, req provider.ReleaseRequest, stepKey string, onLog func(string)) error {
 	if stepKey == "pull" {
 		f.mu.Lock()
 		f.captured = append([]provider.RegistryAuth(nil), req.Registries...)
+		fail := f.failPull
 		f.mu.Unlock()
+		if fail && len(req.Registries) > 0 {
+			return fmt.Errorf("registry login failed for %s with password %s", req.Registries[0].Server, req.Registries[0].Password)
+		}
 		if onLog != nil {
 			redact := provider.MergeRedactSecrets(req.Secrets, req.Registries)
 			for _, r := range req.Registries {
@@ -373,6 +378,46 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 	for _, st := range finalRel.Steps {
 		if strings.Contains(st.LogText, "scr-secret-token-xyz") {
 			t.Fatalf("step %s leaked registry password in logs: %s", st.StepKey, st.LogText)
+		}
+	}
+
+	// Trigger a failing pull step whose raw error contains the registry password; release & step errors must redact it.
+	fakeExec.mu.Lock()
+	fakeExec.failPull = true
+	fakeExec.mu.Unlock()
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projResp.Project.Name+"/releases", map[string]string{
+		"version": "1.0.1",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /releases (fail) = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &relResp)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		r := doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/releases/%d", relResp.Release.ID), nil, cookie, nil)
+		var resp struct {
+			Release release.ReleaseView `json:"release"`
+		}
+		decodeJSON(t, r, &resp)
+		finalRel = resp.Release
+		if finalRel.Status == db.ReleaseStatusSucceeded || finalRel.Status == db.ReleaseStatusFailed {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if finalRel.Status != db.ReleaseStatusFailed {
+		t.Fatalf("failed release status = %s, want failed", finalRel.Status)
+	}
+	if strings.Contains(finalRel.ErrorMessage, "scr-secret-token-xyz") || !strings.Contains(finalRel.ErrorMessage, "***") {
+		t.Fatalf("release error_message did not redact registry password: %q", finalRel.ErrorMessage)
+	}
+	for _, st := range finalRel.Steps {
+		if st.StepKey == "pull" {
+			if strings.Contains(st.ErrorMessage, "scr-secret-token-xyz") || !strings.Contains(st.ErrorMessage, "***") {
+				t.Fatalf("pull step error_message did not redact registry password: %q", st.ErrorMessage)
+			}
 		}
 	}
 }

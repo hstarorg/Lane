@@ -335,15 +335,34 @@ func (h *AgentHub) SendControl(targetID int64, cmd AgentCommand) error {
 		return errs.BadRequest("target agent does not support command \"" + cmd.Kind + "\" (please upgrade agent)")
 	}
 	if cmd.Kind == "exec_input" && len(s.queue) > 0 {
-		if incoming, ok := cmd.Payload.(ExecInputPayload); ok && incoming.DataB64 != "" && incoming.Cols == 0 && incoming.Rows == 0 {
+		if incoming, ok := cmd.Payload.(ExecInputPayload); ok {
 			last := &s.queue[len(s.queue)-1]
 			if last.Kind == "exec_input" {
-				if prev, ok := last.Payload.(ExecInputPayload); ok && prev.CommandID == incoming.CommandID && prev.DataB64 != "" && prev.Cols == 0 && prev.Rows == 0 {
-					a, errA := base64.StdEncoding.DecodeString(prev.DataB64)
-					b, errB := base64.StdEncoding.DecodeString(incoming.DataB64)
-					if errA == nil && errB == nil && len(a)+len(b) <= maxExecInputChunk {
-						prev.DataB64 = base64.StdEncoding.EncodeToString(append(a, b...))
-						last.Payload = prev
+				if prev, ok := last.Payload.(ExecInputPayload); ok && prev.CommandID == incoming.CommandID {
+					merged := prev
+					canMerge := true
+					if incoming.DataB64 != "" {
+						var a []byte
+						if prev.DataB64 != "" {
+							var errA error
+							a, errA = base64.StdEncoding.DecodeString(prev.DataB64)
+							if errA != nil {
+								canMerge = false
+							}
+						}
+						b, errB := base64.StdEncoding.DecodeString(incoming.DataB64)
+						if errB != nil || len(a)+len(b) > maxExecInputChunk {
+							canMerge = false
+						} else if canMerge {
+							merged.DataB64 = base64.StdEncoding.EncodeToString(append(a, b...))
+						}
+					}
+					if canMerge {
+						if incoming.Cols > 0 && incoming.Rows > 0 {
+							merged.Cols = incoming.Cols
+							merged.Rows = incoming.Rows
+						}
+						last.Payload = merged
 						wakeWaiter(s)
 						return nil
 					}

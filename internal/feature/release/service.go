@@ -458,7 +458,7 @@ func (s *Service) runRelease(
 				s.finishCanceled(dbCtx, rel.ID, step.StepOrder+1)
 				return
 			}
-			errMsg := provider.RedactSecrets(stepErr.Error(), secrets)
+			errMsg := provider.RedactSecrets(stepErr.Error(), provider.MergeRedactSecrets(secrets, registries))
 			_, _ = s.db.NewUpdate().
 				Model((*db.ReleaseStep)(nil)).
 				Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusFailed, errMsg, logBuf.String(), stepEnd).

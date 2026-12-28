@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/hstarorg/lane/internal/errs"
@@ -41,6 +43,8 @@ func New(database *bun.DB, uiFS fs.FS, version string) *echo.Echo {
 	e.Use(middleware.Recover())
 	e.Use(middleware.RequestLogger())
 	e.Use(middleware.BodyLimit(4 << 20))
+	e.Use(securityHeadersMiddleware)
+	e.Use(sameOriginGuard)
 
 	e.GET("/healthz", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
@@ -62,6 +66,42 @@ func New(database *bun.DB, uiFS fs.FS, version string) *echo.Echo {
 
 	registerSPA(e, uiFS)
 	return e
+}
+
+func securityHeadersMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		h := c.Response().Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		return next(c)
+	}
+}
+
+func sameOriginGuard(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		req := c.Request()
+		switch req.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+			return next(c)
+		}
+		// Remote agent endpoints authenticate via Bearer tokens, not browser cookies.
+		if strings.HasPrefix(req.URL.Path, "/api/v1/agent/") {
+			return next(c)
+		}
+		if site := strings.ToLower(strings.TrimSpace(req.Header.Get("Sec-Fetch-Site"))); site != "" {
+			if site != "same-origin" && site != "none" {
+				return errs.Forbidden("cross-site request blocked")
+			}
+		}
+		if origin := strings.TrimSpace(req.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, req.Host) {
+				return errs.Forbidden("cross-origin request blocked")
+			}
+		}
+		return next(c)
+	}
 }
 
 func Start(ctx context.Context, e *echo.Echo, addr string) error {

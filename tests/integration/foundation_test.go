@@ -15,6 +15,7 @@ import (
 
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/server"
+	"github.com/labstack/echo/v5"
 	"github.com/uptrace/bun"
 )
 
@@ -115,6 +116,55 @@ func TestServerRoutesAndSPABoundaries(t *testing.T) {
 		}
 		if headRoot.Body.Len() != 0 {
 			t.Fatalf("HEAD / expected empty body, got %q", headRoot.Body.String())
+		}
+	})
+
+	t.Run("security headers and same-origin CSRF guard", func(t *testing.T) {
+		for _, p := range []string{"/healthz", "/api/v1/info", "/"} {
+			rec := doReq(srv, http.MethodGet, p)
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("%s X-Content-Type-Options = %q, want nosniff", p, got)
+			}
+			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+				t.Fatalf("%s X-Frame-Options = %q, want DENY", p, got)
+			}
+			if got := rec.Header().Get("Referrer-Policy"); got != "same-origin" {
+				t.Fatalf("%s Referrer-Policy = %q, want same-origin", p, got)
+			}
+		}
+
+		// Register a dummy mutating route and an agent route to exercise CSRF middleware.
+		srv.POST("/api/v1/csrf-probe", func(c *echo.Context) error {
+			return c.NoContent(http.StatusNoContent)
+		})
+		srv.POST("/api/v1/agent/csrf-probe", func(c *echo.Context) error {
+			return c.NoContent(http.StatusNoContent)
+		})
+
+		doPost := func(path string, headers map[string]string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "http://lane.local"+path, nil)
+			for k, v := range headers {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			srv.ServeHTTP(rec, req)
+			return rec
+		}
+
+		if rec := doPost("/api/v1/csrf-probe", map[string]string{"Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusForbidden {
+			t.Fatalf("cross-site Sec-Fetch-Site = %d, want 403", rec.Code)
+		}
+		if rec := doPost("/api/v1/csrf-probe", map[string]string{"Origin": "https://evil.example"}); rec.Code != http.StatusForbidden {
+			t.Fatalf("cross-origin Origin = %d, want 403", rec.Code)
+		}
+		if rec := doPost("/api/v1/csrf-probe", map[string]string{"Origin": "http://lane.local", "Sec-Fetch-Site": "same-origin"}); rec.Code != http.StatusNoContent {
+			t.Fatalf("same-origin POST = %d, want 204", rec.Code)
+		}
+		if rec := doPost("/api/v1/csrf-probe", nil); rec.Code != http.StatusNoContent {
+			t.Fatalf("non-browser POST without Origin/Sec-Fetch-Site = %d, want 204", rec.Code)
+		}
+		if rec := doPost("/api/v1/agent/csrf-probe", map[string]string{"Origin": "https://other.example", "Sec-Fetch-Site": "cross-site"}); rec.Code != http.StatusNoContent {
+			t.Fatalf("agent endpoint must bypass browser CSRF guard, got %d", rec.Code)
 		}
 	})
 }

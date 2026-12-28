@@ -1,6 +1,6 @@
 # Lane
 
-[中文](./README.md) | **English**
+[中文](./README.md) | **English** | [Website & Docs](https://lane.hstar.org/en/)
 
 Lightweight self-hosted deployment platform for **Docker Compose** and **Kubernetes**, built for solo developers.
 
@@ -8,7 +8,7 @@ Server and remote Agent share the same single binary and container image (`ghcr.
 
 ## Features
 
-- **Native Docker Compose & Kubernetes**: Drive each project with a single `compose.yaml` or multi-doc `manifest.yaml` plus `.env`, with encrypted secrets and one-click snapshot restore.
+- **Native Docker Compose & Kubernetes**: Drive each project with a single `compose.yaml` or multi-doc `manifest.yaml` plus `.env`, with encrypted Kubernetes secrets and history snapshot restore to the editor (reusing current project secrets on redeploy).
 - **Zero-Inbound-Port Reverse Agent**: Remote nodes connect out to the server over plain HTTP/HTTPS long-polling (no WebSocket reverse-proxy tweaks or inbound firewall holes). Local targets are auto-enabled when `docker.sock` is mounted or when running in-cluster.
 - **Simple Single-Owner Security**: Single owner account, database-backed online sessions with instant revocation, and built-in encrypted private registry credentials.
 - **Live Operations**: Reconciled container/pod status, live log streaming, instant start/restart/stop/down, and step-by-step deployment output.
@@ -63,6 +63,7 @@ services:
 Open `http://localhost:8080` to complete initial setup.
 - Mounting `/var/run/docker.sock` automatically registers the built-in local Docker target (`local-docker`).
 - Running the server inside a Kubernetes cluster with a ServiceAccount automatically registers the built-in in-cluster target (`local-k8s`) with no separate agent needed.
+- If serving Lane behind a reverse proxy (such as Nginx), preserve the original `Host` header (e.g. `proxy_set_header Host $http_host;`) so the built-in same-origin CSRF check matches browser `Origin` headers instead of returning `403`.
 
 ### 2. Connect a Remote Agent
 
@@ -184,7 +185,7 @@ Then start Lane with `-v /var/lib/lane/.docker:/root/.docker:ro`.
 | :--- | :--- | :--- |
 | `LANE_ADDR` | `:80` | HTTP listen address (`:8080` outside Docker) |
 | `LANE_DB` | `/var/lib/lane/lane.db` | SQLite file path or `postgres://...` URL |
-| `LANE_SECRET_KEY` | auto-generated | Master encryption key for secrets, agent tokens, and registries |
+| `LANE_SECRET_KEY` | Auto-generated for SQLite / **required for Postgres** | Master encryption key for secrets, agent tokens, and registries; auto-saved to `.lane.key` beside SQLite DB, required when using `postgres://...` (generate with `openssl rand -hex 32`) so container recreates never lose decryption keys |
 | `LANE_ENV` | `prod` | Runtime mode (`prod` outputs JSON logs; `dev` text logs outside Docker) |
 | `LANE_LOG_LEVEL` | `info` | Log level (`debug` / `info` / `warn` / `error`) |
 
@@ -207,3 +208,7 @@ make dev    # start backend (:8080) + Vite HMR (:5173)
 make test   # run Go race tests & frontend typecheck
 make build  # build single binary (bin/lane)
 ```
+
+## License
+
+[MITNC-1.1](./LICENSE) (Source-Available / Anti-Capture)

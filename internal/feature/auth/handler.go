@@ -9,6 +9,7 @@ import (
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/errs"
 	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
 )
 
 type credentialsRequest struct {
@@ -55,11 +56,29 @@ type changePasswordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
+func authRateLimiter() echo.MiddlewareFunc {
+	return middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
+		Store: middleware.NewRateLimiterMemoryStoreWithConfig(middleware.RateLimiterMemoryStoreConfig{
+			Rate:      5.0 / 60.0, // 5 req/min sustained per IP
+			Burst:     10,
+			ExpiresIn: 10 * time.Minute,
+		}),
+		IdentifierExtractor: func(c *echo.Context) (string, error) {
+			return c.RealIP(), nil
+		},
+		DenyHandler: func(c *echo.Context, _ string, _ error) error {
+			c.Response().Header().Set("Retry-After", "12")
+			return errs.TooManyRequests("too many authentication attempts, please try again later")
+		},
+	})
+}
+
 func RegisterRoutes(api *echo.Group, svc *Service) {
+	rateLimit := authRateLimiter()
 	pub := api.Group("/auth")
 	pub.GET("/status", handleStatus(svc))
-	pub.POST("/setup", handleSetup(svc))
-	pub.POST("/login", handleLogin(svc))
+	pub.POST("/setup", handleSetup(svc), rateLimit)
+	pub.POST("/login", handleLogin(svc), rateLimit)
 	pub.POST("/logout", handleLogout(svc))
 
 	prot := api.Group("/auth", RequireAuth(svc))
