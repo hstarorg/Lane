@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,13 +68,12 @@ type dockerAuthEntry struct {
 }
 
 type dockerConfigFile struct {
-	Auths map[string]dockerAuthEntry `json:"auths"`
+	Auths               map[string]dockerAuthEntry `json:"auths"`
+	CurrentContext      string                     `json:"currentContext,omitempty"`
+	CLIPluginsExtraDirs []string                   `json:"cliPluginsExtraDirs,omitempty"`
 }
 
-// BuildDockerConfigJSON merges non-empty auths from an existing Docker config.json
-// with Lane's configured registries (Lane wins on matching servers).
-// Host credsStore and currentContext are intentionally omitted so mounted Desktop configs do not break Linux pulls.
-func BuildDockerConfigJSON(existingRaw []byte, registries []RegistryAuth) ([]byte, error) {
+func mergeDockerAuths(existingRaw []byte, registries []RegistryAuth) map[string]dockerAuthEntry {
 	auths := make(map[string]dockerAuthEntry, len(registries))
 
 	if len(existingRaw) > 0 {
@@ -102,12 +103,19 @@ func BuildDockerConfigJSON(existingRaw []byte, registries []RegistryAuth) ([]byt
 			Auth: base64.StdEncoding.EncodeToString([]byte(r.Username + ":" + r.Password)),
 		}
 	}
+	return auths
+}
 
-	return json.Marshal(dockerConfigFile{Auths: auths})
+// BuildDockerConfigJSON merges non-empty auths from an existing Docker config.json
+// with Lane's configured registries (Lane wins on matching servers).
+// Host credsStore and currentContext are intentionally omitted so mounted Desktop configs do not break Linux pulls.
+func BuildDockerConfigJSON(existingRaw []byte, registries []RegistryAuth) ([]byte, error) {
+	return json.Marshal(dockerConfigFile{Auths: mergeDockerAuths(existingRaw, registries)})
 }
 
 // PrepareTempDockerConfig writes a temporary DOCKER_CONFIG directory (0700/0600)
-// merging any existing config.json auths with Lane's registries.
+// merging any existing config.json auths with Lane's registries while preserving
+// CLI plugins (e.g. ~/.docker/cli-plugins/docker-compose) and reachable Docker contexts.
 // When no Lane registries are configured, it returns ("", noop, nil) so Docker's default config is untouched.
 func PrepareTempDockerConfig(registries []RegistryAuth) (string, func(), error) {
 	noop := func() {}
@@ -115,14 +123,34 @@ func PrepareTempDockerConfig(registries []RegistryAuth) (string, func(), error) 
 		return "", noop, nil
 	}
 
+	origDir := defaultDockerConfigDir()
 	var existingRaw []byte
-	if existingPath := defaultDockerConfigPath(); existingPath != "" {
-		if raw, err := os.ReadFile(existingPath); err == nil {
+	if origDir != "" {
+		if raw, err := os.ReadFile(filepath.Join(origDir, "config.json")); err == nil {
 			existingRaw = raw
 		}
 	}
 
-	payload, err := BuildDockerConfigJSON(existingRaw, registries)
+	var existing dockerConfigFile
+	if len(existingRaw) > 0 {
+		_ = json.Unmarshal(existingRaw, &existing)
+	}
+
+	outCfg := dockerConfigFile{
+		Auths:               mergeDockerAuths(existingRaw, registries),
+		CLIPluginsExtraDirs: existing.CLIPluginsExtraDirs,
+	}
+
+	linkContexts := false
+	if strings.TrimSpace(os.Getenv("DOCKER_HOST")) == "" &&
+		existing.CurrentContext != "" &&
+		existing.CurrentContext != "default" &&
+		hasReachableDockerContext(origDir, existing.CurrentContext) {
+		outCfg.CurrentContext = existing.CurrentContext
+		linkContexts = true
+	}
+
+	payload, err := json.Marshal(outCfg)
 	if err != nil {
 		return "", noop, fmt.Errorf("build docker config.json: %w", err)
 	}
@@ -140,17 +168,64 @@ func PrepareTempDockerConfig(registries []RegistryAuth) (string, func(), error) 
 		cleanup()
 		return "", noop, fmt.Errorf("write temp docker config.json: %w", err)
 	}
+
+	// Preserve user-installed CLI plugins (such as Docker Desktop's docker-compose) when overriding DOCKER_CONFIG.
+	if origDir != "" {
+		pluginsDir := filepath.Join(origDir, "cli-plugins")
+		if info, err := os.Stat(pluginsDir); err == nil && info.IsDir() {
+			_ = os.Symlink(pluginsDir, filepath.Join(dir, "cli-plugins"))
+		}
+		if linkContexts {
+			contextsDir := filepath.Join(origDir, "contexts")
+			if info, err := os.Stat(contextsDir); err == nil && info.IsDir() {
+				_ = os.Symlink(contextsDir, filepath.Join(dir, "contexts"))
+			}
+		}
+	}
 	return dir, cleanup, nil
 }
 
-func defaultDockerConfigPath() string {
+func defaultDockerConfigDir() string {
 	if cfgDir := strings.TrimSpace(os.Getenv("DOCKER_CONFIG")); cfgDir != "" {
-		return filepath.Join(cfgDir, "config.json")
+		return cfgDir
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".docker", "config.json")
+		return filepath.Join(home, ".docker")
 	}
-	return "/root/.docker/config.json"
+	return "/root/.docker"
+}
+
+// hasReachableDockerContext verifies that the active Docker CLI context metadata exists
+// and, for local unix sockets, points to a socket present on this host (skipping stale mounted host configs in containers).
+func hasReachableDockerContext(dockerCfgDir, contextName string) bool {
+	if dockerCfgDir == "" || contextName == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(contextName))
+	metaPath := filepath.Join(dockerCfgDir, "contexts", "meta", hex.EncodeToString(sum[:]), "meta.json")
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return false
+	}
+	var meta struct {
+		Endpoints struct {
+			Docker struct {
+				Host string `json:"Host"`
+			} `json:"docker"`
+		} `json:"Endpoints"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return false
+	}
+	host := strings.TrimSpace(meta.Endpoints.Docker.Host)
+	if host == "" {
+		return false
+	}
+	if sockPath, isUnix := strings.CutPrefix(host, "unix://"); isUnix {
+		_, err := os.Stat(sockPath)
+		return err == nil
+	}
+	return true
 }
 
 // BuildK8sDockerConfigSecretJSON renders a kubernetes.io/dockerconfigjson Secret manifest for Server-Side Apply.

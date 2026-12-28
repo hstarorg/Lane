@@ -1,3 +1,4 @@
+import i18n from "@/i18n"
 import type { TargetType } from "./types"
 
 export function decodeAgentToken(token: string): {
@@ -117,14 +118,14 @@ EOF`
 }
 
 export function formatLastSeen(iso: string | null): string {
-  if (!iso) return "Never connected"
+  if (!iso) return i18n.t("common.neverConnected")
   const diffMs = Date.now() - new Date(iso).getTime()
   const secs = Math.max(0, Math.floor(diffMs / 1000))
-  if (secs < 60) return `${secs}s ago`
+  if (secs < 60) return i18n.t("common.secondsAgo", { count: secs })
   const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins}m ago`
+  if (mins < 60) return i18n.t("common.minutesAgo", { count: mins })
   const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h ago`
+  if (hours < 24) return i18n.t("common.hoursAgo", { count: hours })
   const days = Math.floor(hours / 24)
-  return `${days}d ago`
+  return i18n.t("common.daysAgo", { count: days })
 }

@@ -2,13 +2,39 @@
 
 [中文](./README.md) | **English**
 
-Lightweight self-hosted deployment and release platform for Docker Compose and Kubernetes.
+Lightweight self-hosted deployment platform for **Docker Compose** and **Kubernetes**, built for solo developers.
 
 Server and remote Agent share the same single binary and container image (`ghcr.io/hstarorg/lane`).
 
+## Features
+
+- **Native Docker Compose & Kubernetes**: Drive each project with a single `compose.yaml` or multi-doc `manifest.yaml` plus `.env`, with encrypted secrets and one-click snapshot restore.
+- **Zero-Inbound-Port Reverse Agent**: Remote nodes connect out to the server over plain HTTP/HTTPS long-polling (no WebSocket reverse-proxy tweaks or inbound firewall holes). Local targets are auto-enabled when `docker.sock` is mounted or when running in-cluster.
+- **Simple Single-Owner Security**: Single owner account, database-backed online sessions with instant revocation, and built-in encrypted private registry credentials.
+- **Live Operations**: Reconciled container/pod status, live log streaming, instant start/restart/stop/down, and step-by-step deployment output.
+
+## Screenshots
+
+![Overview](./docs/images/overview.png)
+
+<details>
+<summary>More screenshots (Targets / Edit / Deploy / Bash)</summary>
+
+| Targets | Project Editor |
+| :---: | :---: |
+| ![Targets](./docs/images/targets.png) | ![Project Editor](./docs/images/edit.png) |
+
+| Deployments & History | Interactive Bash |
+| :---: | :---: |
+| ![Deployments & History](./docs/images/deploy.png) | ![Interactive Bash](./docs/images/bash.png) |
+
+</details>
+
 ## Quick Start
 
-### Server
+### 1. Start the Server
+
+With `docker run`:
 
 ```sh
 docker run -d \
@@ -20,32 +46,125 @@ docker run -d \
   ghcr.io/hstarorg/lane:latest
 ```
 
-Open `http://localhost:8080` to finish initial setup. Mounting `/var/run/docker.sock` automatically enables the built-in local Docker target.
+Or with `compose.yaml`:
 
-### Remote Agent
+```yaml
+services:
+  lane:
+    image: ghcr.io/hstarorg/lane:latest
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - /var/lib/lane:/var/lib/lane
+      - /var/run/docker.sock:/var/run/docker.sock
+```
 
-Create a target in **Targets** to get a token (or copy the generated Docker / Kubernetes command directly from the UI):
+Open `http://localhost:8080` to complete initial setup.
+- Mounting `/var/run/docker.sock` automatically registers the built-in local Docker target (`local-docker`).
+- Running the server inside a Kubernetes cluster with a ServiceAccount automatically registers the built-in in-cluster target (`local-k8s`) with no separate agent needed.
+
+### 2. Connect a Remote Agent
+
+Create a target under **Targets** to get a token (the UI generates ready-to-paste commands; you can also run `-agent -check` for a one-shot connectivity and runtime capability check).
+
+#### Remote Docker Host
 
 ```sh
 docker run -d \
   --name lane-agent \
   --restart unless-stopped \
+  -e LANE_AGENT_TOKEN='<TOKEN>' \
   -v /var/lib/lane:/var/lib/lane \
   -v /var/run/docker.sock:/var/run/docker.sock \
   ghcr.io/hstarorg/lane:latest \
-  -agent -token '<TOKEN>'
+  -agent
 ```
 
-For Kubernetes, use the `kubectl apply` manifest generated in the UI (runs the same image with `args: ["-agent"]` and `LANE_AGENT_TOKEN`).
+#### Remote Kubernetes Cluster
 
-### Private Registries
+Apply the manifest below to the target cluster (or copy the pre-filled manifest from **Targets → Install cmd**):
 
-The easiest way is adding credentials under **Settings → Registries** (encrypted globally, testable from the UI, and injected automatically for both local and remote agents).
+```sh
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lane-agent
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lane-agent-admin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: lane-agent
+    namespace: kube-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: lane-agent-token
+  namespace: kube-system
+type: Opaque
+stringData:
+  token: "<TOKEN>"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lane-agent
+  namespace: kube-system
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: lane-agent
+  template:
+    metadata:
+      labels:
+        app: lane-agent
+    spec:
+      serviceAccountName: lane-agent
+      containers:
+        - name: agent
+          image: ghcr.io/hstarorg/lane:latest
+          args: ["-agent"]
+          env:
+            - name: LANE_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: lane-agent-token
+                  key: token
+            - name: LANE_AGENT_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+EOF
+```
 
-To reuse host Docker credentials instead, note that credentials live in `~/.docker/config.json` (not in `docker.sock`):
+Notes:
+- The Deployment uses `replicas: 1` with `strategy.type: Recreate` so rolling updates never run two pods competing for the same agent token.
+- `ClusterRoleBinding` grants `cluster-admin` by default for cross-namespace apply, pruning, and log streaming; replace it with a namespace-scoped `RoleBinding` if you want tighter RBAC.
+
+### 3. Private Registries
+
+The recommended way is adding credentials under **Settings → Registries** (encrypted globally, testable from the UI, and injected automatically for both local and remote agents).
+
+<details>
+<summary>Alternative: reuse host Docker credentials (~/.docker/config.json)</summary>
+
+Docker credentials live in `~/.docker/config.json` (not in `docker.sock`):
 
 - **Linux host** (after `docker login`): add `-v ~/.docker/config.json:/root/.docker/config.json:ro`.
-- **Docker Desktop / keychain `credsStore`** (macOS, etc.): credentials are stored in the host keychain and cannot be mounted directly; generate a container-readable config once and mount `/var/lib/lane/.docker` as `/root/.docker`:
+- **Docker Desktop / keychain `credsStore`** (macOS, etc.): credentials live in the host keychain and cannot be mounted directly; generate a container-readable config once:
 
 ```sh
 docker run --rm -it --entrypoint /usr/local/bin/docker \
@@ -55,20 +174,36 @@ docker run --rm -it --entrypoint /usr/local/bin/docker \
 
 Then start Lane with `-v /var/lib/lane/.docker:/root/.docker:ro`.
 
+</details>
+
 ## Configuration
+
+### Server
 
 | Variable | Default (Docker) | Description |
 | :--- | :--- | :--- |
 | `LANE_ADDR` | `:80` | HTTP listen address (`:8080` outside Docker) |
 | `LANE_DB` | `/var/lib/lane/lane.db` | SQLite file path or `postgres://...` URL |
-| `LANE_SECRET_KEY` | auto-generated | Optional encryption key for project secrets and registry credentials |
-| `LANE_AGENT_TOKEN` | — | Agent token (alternative to `-token`) |
-| `LANE_AGENT_SERVER` | — | Optional control plane URL override (alternative to `-server`) |
+| `LANE_SECRET_KEY` | auto-generated | Master encryption key for secrets, agent tokens, and registries |
+| `LANE_ENV` | `prod` | Runtime mode (`prod` outputs JSON logs; `dev` text logs outside Docker) |
+| `LANE_LOG_LEVEL` | `info` | Log level (`debug` / `info` / `warn` / `error`) |
+
+### Agent (`-agent` mode)
+
+| Variable | Flag | Description |
+| :--- | :--- | :--- |
+| `LANE_AGENT_TOKEN` | `-token` | Self-contained agent token (embeds server URL and secret) |
+| `LANE_AGENT_SERVER` | `-server` | Optional override for the **server URL embedded in the token** (e.g., token was created on `localhost` and the agent needs a LAN IP, domain, or cluster Service URL—no token reset required) |
+| `LANE_AGENT_WORK_DIR` | `-work-dir` | Optional directory where the agent stores Compose project files |
+| `LANE_AGENT_HOSTNAME` | `-hostname` | Optional host/node name reported to the server (injected via `spec.nodeName` in Kubernetes) |
+| `LANE_AGENT_CA_CERT` | `-ca-cert` | Optional PEM CA certificate path for verifying self-signed HTTPS servers |
+| `LANE_AGENT_INSECURE` | `-insecure-skip-verify` | Set to `true` to skip TLS verification (private/self-signed networks only) |
 
 ## Development
 
 ```sh
 make deps   # install Go & frontend dependencies
 make dev    # start backend (:8080) + Vite HMR (:5173)
+make test   # run Go race tests & frontend typecheck
 make build  # build single binary (bin/lane)
 ```

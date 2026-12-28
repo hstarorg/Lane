@@ -671,7 +671,7 @@ spec:
 		t.Fatalf("expected succeeded k8s release, got %s (%s) steps=%+v", doneRel.Status, doneRel.ErrorMessage, doneRel.Steps)
 	}
 
-	// Verify namespace creation, lane-registry-auth Secret sync, and managed ConfigMap/Secret labels.
+	// Verify namespace creation, lane-registry-auth Secret sync, and managed env Secret labels.
 	stdinDump, err := os.ReadFile(fake.kubectlStdinLog)
 	if err != nil {
 		t.Fatalf("read kubectl stdin capture: %v", err)
@@ -681,8 +681,9 @@ spec:
 		"custom-pull-secret",
 		"kubernetes.io/dockerconfigjson",
 		"lane.io/project: " + projName,
-		"kind: ConfigMap",
+		"name: " + projName + "-env",
 		"kind: Secret",
+		"APP_MODE: k8s",
 	} {
 		if !strings.Contains(string(stdinDump), want) {
 			t.Fatalf("kubectl apply payload missing %q", want)

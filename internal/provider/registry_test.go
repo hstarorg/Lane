@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -121,6 +123,102 @@ func TestPrepareTempDockerConfigAndK8sSecret(t *testing.T) {
 	cleanup()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("temp dir not cleaned up")
+	}
+
+	// Verify CLI plugins and reachable Docker Desktop/Colima context are preserved,
+	// while unreachable mounted contexts (e.g. macOS path inside Linux container) are omitted.
+	origDir := t.TempDir()
+	pluginsDir := filepath.Join(origDir, "cli-plugins")
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		t.Fatalf("mkdir cli-plugins: %v", err)
+	}
+	sentinelPlugin := filepath.Join(pluginsDir, "docker-compose")
+	if err := os.WriteFile(sentinelPlugin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write plugin: %v", err)
+	}
+	sockFile := filepath.Join(origDir, "docker.sock")
+	if err := os.WriteFile(sockFile, nil, 0o600); err != nil {
+		t.Fatalf("write fake sock: %v", err)
+	}
+
+	writeCtx := func(name, host string) {
+		sum := sha256.Sum256([]byte(name))
+		metaDir := filepath.Join(origDir, "contexts", "meta", hex.EncodeToString(sum[:]))
+		if err := os.MkdirAll(metaDir, 0o755); err != nil {
+			t.Fatalf("mkdir context meta: %v", err)
+		}
+		meta := `{"Name":"` + name + `","Endpoints":{"docker":{"Host":"` + host + `"}}}`
+		if err := os.WriteFile(filepath.Join(metaDir, "meta.json"), []byte(meta), 0o600); err != nil {
+			t.Fatalf("write context meta: %v", err)
+		}
+	}
+	writeCtx("desktop-linux", "unix://"+sockFile)
+	writeCtx("stale-desktop", "unix:///nonexistent/macos/docker.sock")
+
+	t.Setenv("DOCKER_CONFIG", origDir)
+	t.Setenv("DOCKER_HOST", "")
+
+	// Case 1: reachable context + cliPluginsExtraDirs + cli-plugins symlink.
+	origCfg := `{"auths":{},"credsStore":"desktop","currentContext":"desktop-linux","cliPluginsExtraDirs":["/opt/docker-plugins"]}`
+	if err := os.WriteFile(filepath.Join(origDir, "config.json"), []byte(origCfg), 0o600); err != nil {
+		t.Fatalf("write orig config.json: %v", err)
+	}
+	dir, cleanup, err = PrepareTempDockerConfig([]RegistryAuth{
+		{Server: "ghcr.io", Username: "bot", Password: "pw"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareTempDockerConfig reachable ctx: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "cli-plugins", "docker-compose")); err != nil {
+		cleanup()
+		t.Fatalf("expected cli-plugins/docker-compose symlinked in temp config: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "contexts")); err != nil {
+		cleanup()
+		t.Fatalf("expected contexts symlinked in temp config: %v", err)
+	}
+	rawTemp, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		cleanup()
+		t.Fatalf("read temp config.json: %v", err)
+	}
+	var parsedTemp map[string]any
+	if err := json.Unmarshal(rawTemp, &parsedTemp); err != nil {
+		cleanup()
+		t.Fatalf("unmarshal temp config.json: %v", err)
+	}
+	if parsedTemp["currentContext"] != "desktop-linux" {
+		cleanup()
+		t.Fatalf("expected currentContext=desktop-linux, got %s", string(rawTemp))
+	}
+	if _, hasCredsStore := parsedTemp["credsStore"]; hasCredsStore {
+		cleanup()
+		t.Fatalf("credsStore must remain omitted: %s", string(rawTemp))
+	}
+	cleanup()
+	// Cleanup must only remove symlink, never touch host cli-plugins!
+	if _, err := os.Stat(sentinelPlugin); err != nil {
+		t.Fatalf("cleanup removed original cli-plugins target: %v", err)
+	}
+
+	// Case 2: unreachable context (e.g. macOS config mounted in Linux) must be omitted.
+	staleCfg := `{"auths":{},"currentContext":"stale-desktop"}`
+	if err := os.WriteFile(filepath.Join(origDir, "config.json"), []byte(staleCfg), 0o600); err != nil {
+		t.Fatalf("write stale config.json: %v", err)
+	}
+	dir, cleanup, err = PrepareTempDockerConfig([]RegistryAuth{
+		{Server: "ghcr.io", Username: "bot", Password: "pw"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareTempDockerConfig stale ctx: %v", err)
+	}
+	defer cleanup()
+	rawStale, _ := os.ReadFile(filepath.Join(dir, "config.json"))
+	if strings.Contains(string(rawStale), "stale-desktop") {
+		t.Fatalf("unreachable context should be omitted, got %s", string(rawStale))
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "contexts")); !os.IsNotExist(err) {
+		t.Fatalf("contexts symlink should not be created for unreachable context")
 	}
 
 	secretJSON, err := BuildK8sDockerConfigSecretJSON("prod", []RegistryAuth{

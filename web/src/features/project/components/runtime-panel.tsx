@@ -10,14 +10,19 @@ import {
 import {
   Check,
   Copy,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   RefreshCw,
+  Search,
   SquareTerminal,
   Terminal,
   Trash2,
 } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -41,12 +46,12 @@ const MAX_LOG_LINES = 2000
 export const ALL_SERVICES = "__all__"
 
 const SERVICE_COLORS = [
-  "text-cyan-400",
+  "text-teal-400",
+  "text-sky-400",
+  "text-indigo-400",
+  "text-amber-400",
   "text-emerald-400",
   "text-violet-400",
-  "text-amber-400",
-  "text-sky-400",
-  "text-pink-400",
 ]
 
 const ANSI_FG: Record<number, string> = {
@@ -254,18 +259,35 @@ function serviceDotClass(svc: ServiceRuntime): string {
   return "bg-muted-foreground/50"
 }
 
+function isWildcardHost(ip?: string): boolean {
+  return !ip || ip === "0.0.0.0" || ip === "::" || ip === "[::]"
+}
+
 function formatDockerPort(p: PortMapping): string {
   const proto = p.protocol || "tcp"
   if (!p.published_port) {
     return `${p.target_port}/${proto}`
   }
-  const host = p.host_ip
-    ? p.host_ip.includes(":") && !p.host_ip.startsWith("[")
+  const host = isWildcardHost(p.host_ip)
+    ? ""
+    : p.host_ip!.includes(":") && !p.host_ip!.startsWith("[")
       ? `[${p.host_ip}]`
-      : p.host_ip
-    : ""
-  const target = p.target_port ? `->${p.target_port}/${proto}` : `/${proto}`
-  return `${host}:${p.published_port}${target}`
+      : p.host_ip!
+  const target = p.target_port ? `→${p.target_port}/${proto}` : `/${proto}`
+  return host ? `${host}:${p.published_port}${target}` : `${p.published_port}${target}`
+}
+
+// Collapse duplicate Docker IPv4/IPv6 wildcard bindings (0.0.0.0 + [::]) into one chip.
+function dedupePorts(ports: PortMapping[]): { key: string; label: string; published: boolean }[] {
+  const seen = new Set<string>()
+  const out: { key: string; label: string; published: boolean }[] = []
+  for (const p of ports) {
+    const label = formatDockerPort(p)
+    if (seen.has(label)) continue
+    seen.add(label)
+    out.push({ key: label, label, published: Boolean(p.published_port) })
+  }
+  return out
 }
 
 export function useProjectRuntime(
@@ -291,7 +313,7 @@ export function useProjectRuntime(
         setError(
           err instanceof Error
             ? err.message
-            : "Failed to inspect runtime services.",
+            : i18n.t("projects.runtime.errInspect"),
         )
       } finally {
         if (!signal?.aborted) {
@@ -321,7 +343,7 @@ export function useProjectRuntime(
           setError(
             err instanceof Error
               ? err.message
-              : "Failed to inspect runtime services.",
+              : i18n.t("projects.runtime.errInspect"),
           )
         })
         .finally(() => {
@@ -364,7 +386,10 @@ export function ServiceStatusStrip({
   onOpenShell,
   onRefresh,
 }: ServiceStatusStripProps) {
+  const { t } = useTranslation()
   const [copiedPortKey, setCopiedPortKey] = useState<string | null>(null)
+  const [filterQuery, setFilterQuery] = useState("")
+  const [collapsed, setCollapsed] = useState(false)
   const copiedPortTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -387,44 +412,126 @@ export function ServiceStatusStrip({
     }, 1500)
   }
 
+  const showFilter = services.length > 6
+  const filteredServices = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase()
+    if (!showFilter || !q) return services
+    return services.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.container_name.toLowerCase().includes(q) ||
+        (s.image || "").toLowerCase().includes(q),
+    )
+  }, [services, filterQuery, showFilter])
+
   if (projectState === "inactive" && services.length === 0 && !error) {
     return null
   }
 
-  const listLabel = targetType === "kubernetes" ? "Pods" : "Containers"
+  const listLabel =
+    targetType === "kubernetes"
+      ? t("projects.runtime.pods")
+      : t("projects.runtime.containers")
+  const listLabelLower = listLabel.toLowerCase()
   const allLabel =
-    targetType === "kubernetes" ? "All pods" : "All containers"
+    targetType === "kubernetes"
+      ? t("projects.runtime.allPods")
+      : t("projects.runtime.allContainers")
 
-  return (
-    <aside
-      aria-label={listLabel}
-      className="flex max-h-56 shrink-0 flex-col border-b border-border bg-muted/15 lg:h-full lg:max-h-none lg:w-64 lg:border-r lg:border-b-0 xl:w-72"
-    >
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-          <span>{listLabel}</span>
-          {services.length > 0 ? (
-            <span className="font-mono text-muted-foreground">
-              {services.length}
-            </span>
-          ) : null}
-        </div>
+  if (collapsed) {
+    return (
+      <aside
+        aria-label={listLabel}
+        className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-border/80 bg-card px-2.5 py-2 shadow-2xs lg:h-full lg:w-11 lg:flex-col lg:justify-start lg:px-0 lg:py-2.5"
+      >
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label="Refresh runtime status"
-          title="Refresh runtime status"
-          onClick={onRefresh}
-          className="size-6 text-muted-foreground hover:text-foreground"
+          aria-label={t("projects.runtime.expand", { label: listLabelLower })}
+          title={t("projects.runtime.expand", { label: listLabelLower })}
+          onClick={() => setCollapsed(false)}
+          className="size-7 text-muted-foreground hover:text-foreground"
         >
-          <RefreshCw className="size-3" />
+          <PanelLeftOpen className="size-3.5" />
         </Button>
+        {services.length > 0 ? (
+          <span
+            title={`${services.length} ${listLabelLower}`}
+            className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground"
+          >
+            {services.length}
+          </span>
+        ) : null}
+      </aside>
+    )
+  }
+
+  return (
+    <aside
+      aria-label={listLabel}
+      className="flex max-h-56 shrink-0 flex-col overflow-hidden rounded-xl border border-border/80 bg-card shadow-2xs lg:h-full lg:max-h-none lg:w-64 xl:w-72"
+    >
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3">
+        <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+          <span>{listLabel}</span>
+          {services.length > 0 ? (
+            <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+              {services.length}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("projects.runtime.refreshStatus")}
+            title={t("projects.runtime.refreshStatus")}
+            onClick={onRefresh}
+            className="size-6 text-muted-foreground hover:text-foreground"
+          >
+            <RefreshCw className="size-3" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t("projects.runtime.collapse", {
+              label: listLabelLower,
+            })}
+            title={t("projects.runtime.collapse", { label: listLabelLower })}
+            onClick={() => setCollapsed(true)}
+            className="size-6 text-muted-foreground hover:text-foreground"
+          >
+            <PanelLeftClose className="size-3.5" />
+          </Button>
+        </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      {showFilter ? (
+        <div className="shrink-0 border-b border-border/60 p-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder={t("projects.runtime.filterPlaceholder", {
+                label: listLabelLower,
+              })}
+              aria-label={t("projects.runtime.filterPlaceholder", {
+                label: listLabelLower,
+              })}
+              className="h-7 w-full rounded-md border border-input bg-background pr-2 pl-7 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+            />
+          </div>
+        </div>
+      ) : null}
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {error ? (
-          <div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2.5 text-xs text-destructive">
+          <div className="m-2.5 space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2.5 text-xs text-destructive">
             <p className="break-words">{error}</p>
             <Button
               type="button"
@@ -434,131 +541,87 @@ export function ServiceStatusStrip({
               className="h-6 px-2 text-xs text-destructive hover:text-destructive"
             >
               <RefreshCw className="size-3" />
-              Retry
+              {t("common.retry")}
             </Button>
           </div>
         ) : loading && services.length === 0 ? (
-          <div className="px-2 py-4 text-xs text-muted-foreground">
-            Inspecting {listLabel.toLowerCase()}...
+          <div className="px-3.5 py-4 text-xs text-muted-foreground">
+            {t("projects.runtime.inspecting", { label: listLabelLower })}
           </div>
         ) : services.length === 0 ? (
-          <div className="px-2 py-4 text-xs text-muted-foreground">
-            No {listLabel.toLowerCase()} found.
+          <div className="px-3.5 py-4 text-xs text-muted-foreground">
+            {t("projects.runtime.noneFound", { label: listLabelLower })}
           </div>
         ) : (
-          <ul className="space-y-2">
-            {services.length > 1 ? (
+          <ul className="divide-y divide-border/50">
+            {services.length > 1 && !filterQuery.trim() ? (
               <li>
                 <button
                   type="button"
                   onClick={() => onSelectServiceLogs(ALL_SERVICES)}
                   className={cn(
-                    "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors",
+                    "relative flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors",
                     selectedService === ALL_SERVICES
-                      ? "border-foreground/30 bg-background font-medium text-foreground shadow-xs"
-                      : "border-border/70 bg-transparent text-muted-foreground hover:border-border hover:bg-background/60 hover:text-foreground",
+                      ? "bg-muted/65 font-medium text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-teal-600 dark:before:bg-teal-400"
+                      : "text-muted-foreground hover:bg-muted/35 hover:text-foreground",
                   )}
                 >
                   <span className="inline-flex items-center gap-2">
                     <Terminal className="size-3.5 shrink-0" />
                     <span>{allLabel}</span>
                   </span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                     {services.length}
                   </span>
                 </button>
               </li>
             ) : null}
 
-            {services.map((svc) => {
-              const filterKey =
-                targetType === "kubernetes" ? svc.container_name : svc.name
-              const isLogSelected =
-                selectedService === filterKey ||
-                (services.length === 1 && selectedService === ALL_SERVICES)
-              return (
-                <li
-                  key={`${svc.name}-${svc.container_name}`}
-                  className={cn(
-                    "overflow-hidden rounded-lg border transition-colors",
-                    isLogSelected
-                      ? "border-foreground/30 bg-background shadow-xs"
-                      : "border-border/70 bg-transparent hover:border-border hover:bg-background/60",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onSelectServiceLogs(
-                        isLogSelected && services.length > 1
-                          ? ALL_SERVICES
-                          : filterKey,
-                      )
-                    }
-                    className="block w-full cursor-pointer px-3 py-2.5 text-left"
+            {filteredServices.length === 0 ? (
+              <li className="px-3.5 py-6 text-center text-xs text-muted-foreground">
+                {t("projects.runtime.noMatching", { label: listLabelLower })}
+              </li>
+            ) : (
+              filteredServices.map((svc) => {
+                const filterKey =
+                  targetType === "kubernetes" ? svc.container_name : svc.name
+                const isLogSelected =
+                  selectedService === filterKey ||
+                  (services.length === 1 && selectedService === ALL_SERVICES)
+                const ports = dedupePorts(svc.ports)
+                return (
+                  <li
+                    key={`${svc.name}-${svc.container_name}`}
+                    className={cn(
+                      "relative px-3 py-2 transition-colors",
+                      isLogSelected
+                        ? "bg-muted/55 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-teal-600 dark:before:bg-teal-400"
+                        : "hover:bg-muted/30",
+                    )}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        aria-label={svc.health || svc.state}
-                        className={cn(
-                          "size-2 shrink-0 rounded-full",
-                          serviceDotClass(svc),
-                        )}
-                      />
-                      <span className="truncate font-mono text-xs font-medium text-foreground">
-                        {svc.name}
-                      </span>
-                    </div>
-
-                    <div
-                      title={svc.status_text || svc.state}
-                      className="mt-1 truncate pl-4 text-[11px] tabular-nums text-muted-foreground"
-                    >
-                      {svc.status_text || svc.state}
-                    </div>
-
-                    {svc.image ? (
-                      <div
-                        title={svc.image}
-                        className="mt-0.5 truncate pl-4 font-mono text-[11px] text-muted-foreground/80"
-                      >
-                        {svc.image}
-                      </div>
-                    ) : null}
-                  </button>
-
-                  {svc.ports.length > 0 || onOpenShell ? (
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 bg-muted/20 px-3 py-1.5 pl-7">
-                      <div className="flex min-w-0 flex-wrap gap-1">
-                        {svc.ports.map((p) => {
-                          const label = formatDockerPort(p)
-                          const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
-                          const isCopied = copiedPortKey === portKey
-                          return (
-                            <button
-                              key={portKey}
-                              type="button"
-                              onClick={() => void handleCopyPort(portKey, label)}
-                              title={
-                                isCopied
-                                  ? `Copied ${label}`
-                                  : `Click to copy ${label}`
-                              }
-                              className={cn(
-                                "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-muted",
-                                p.published_port
-                                  ? "border-border bg-muted/40 text-foreground"
-                                  : "border-border/70 text-muted-foreground",
-                              )}
-                            >
-                              <span>{label}</span>
-                              {isCopied ? (
-                                <Check className="size-3 text-teal-600 dark:text-teal-400" />
-                              ) : null}
-                            </button>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSelectServiceLogs(
+                            isLogSelected && services.length > 1
+                              ? ALL_SERVICES
+                              : filterKey,
                           )
-                        })}
-                      </div>
+                        }
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+                      >
+                        <span
+                          aria-label={svc.health || svc.state}
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            serviceDotClass(svc),
+                          )}
+                        />
+                        <span className="truncate font-mono text-xs font-medium text-foreground">
+                          {svc.name}
+                        </span>
+                      </button>
 
                       {onOpenShell ? (
                         <button
@@ -567,20 +630,81 @@ export function ServiceStatusStrip({
                           onClick={() => onOpenShell(svc)}
                           title={
                             svc.state === "running"
-                              ? `Open interactive shell in ${svc.name}`
-                              : "Container is not running"
+                              ? t("projects.runtime.openShell", {
+                                  name: svc.name,
+                                })
+                              : t("projects.runtime.notRunning")
                           }
-                          className="ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45"
+                          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           <SquareTerminal className="size-3 text-muted-foreground" />
-                          <span>Bash</span>
+                          <span>{t("projects.runtime.bash")}</span>
                         </button>
                       ) : null}
                     </div>
-                  ) : null}
-                </li>
-              )
-            })}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSelectServiceLogs(
+                          isLogSelected && services.length > 1
+                            ? ALL_SERVICES
+                            : filterKey,
+                        )
+                      }
+                      title={[svc.status_text || svc.state, svc.image]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      className="mt-0.5 block w-full cursor-pointer truncate pl-4 text-left text-[11px] tabular-nums text-muted-foreground"
+                    >
+                      <span>{svc.status_text || svc.state}</span>
+                      {svc.image ? (
+                        <span className="font-mono text-muted-foreground/75">
+                          {" · "}
+                          {svc.image}
+                        </span>
+                      ) : null}
+                    </button>
+
+                    {ports.length > 0 ? (
+                      <div className="mt-1.5 flex flex-wrap gap-1 pl-4">
+                        {ports.map((p) => {
+                          const portKey = `${svc.container_name}-${p.key}`
+                          const isCopied = copiedPortKey === portKey
+                          return (
+                            <button
+                              key={portKey}
+                              type="button"
+                              onClick={() =>
+                                void handleCopyPort(portKey, p.label)
+                              }
+                              title={
+                                isCopied
+                                  ? t("targets.copiedProjectId", {
+                                      name: p.label,
+                                    })
+                                  : t("targets.clickToCopy", { name: p.label })
+                              }
+                              className={cn(
+                                "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums transition-colors hover:bg-muted",
+                                p.published
+                                  ? "border-border/80 bg-background text-foreground"
+                                  : "border-border/60 text-muted-foreground",
+                              )}
+                            >
+                              <span>{p.label}</span>
+                              {isCopied ? (
+                                <Check className="size-2.5 text-teal-600 dark:text-teal-400" />
+                              ) : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                  </li>
+                )
+              })
+            )}
           </ul>
         )}
       </div>
@@ -607,6 +731,7 @@ export function WorkspaceTerminal({
   onSelectedServiceChange,
   hideServiceSelectOnDesktop = false,
 }: WorkspaceTerminalProps) {
+  const { t } = useTranslation()
   const [lines, setLines] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
   const [streamError, setStreamError] = useState<string | null>(null)
@@ -713,49 +838,57 @@ export function WorkspaceTerminal({
 
   const selectedLabel =
     selectedService === ALL_SERVICES
-      ? "All services"
+      ? t("projects.runtime.allServices")
       : (serviceOptions.find(([k]) => k === selectedService)?.[1] ??
         selectedService)
 
   return (
     <section
-      aria-label="Container logs"
-      className="flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100"
+      aria-label={t("projects.runtime.logsAria")}
+      className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#111318] text-zinc-100 shadow-sm dark:border-white/[0.08]"
     >
       {/* Container Logs Toolbar */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3.5">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#171a22] px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-zinc-200">
             <Terminal className="size-3.5 text-zinc-400" />
-            <span>Logs</span>
+            <span>{t("projects.runtime.logsTitle")}</span>
           </div>
 
-          <div className={cn(hideServiceSelectOnDesktop && "lg:hidden")}>
-            <Select
-              value={selectedService}
-              onValueChange={(v) => {
-                if (v) onSelectedServiceChange(v)
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label="Filter logs by service"
-                className="h-7 min-w-[130px] border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
+          {serviceOptions.length > 1 ? (
+            <div className={cn(hideServiceSelectOnDesktop && "lg:hidden")}>
+              <Select
+                value={selectedService}
+                onValueChange={(v) => {
+                  if (v) onSelectedServiceChange(v)
+                }}
               >
-                <SelectValue>{selectedLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent align="start">
-                <SelectGroup>
-                  <SelectItem value={ALL_SERVICES}>All services</SelectItem>
-                  {serviceOptions.map(([key, label]) => (
-                    <SelectItem key={key} value={key}>
-                      <span className="font-mono text-xs">{label}</span>
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t("projects.runtime.filterLogsAria")}
+                  className="h-7 min-w-[130px] border-white/10 bg-[#111318] font-mono text-xs text-zinc-100"
+                >
+                  <SelectValue>{selectedLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent align="start">
+                  <SelectGroup>
+                    <SelectItem value={ALL_SERVICES}>
+                      {t("projects.runtime.allServices")}
                     </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
+                    {serviceOptions.map(([key, label]) => (
+                      <SelectItem key={key} value={key}>
+                        <span className="font-mono text-xs">{label}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+          ) : serviceOptions.length === 1 ? (
+            <span className="truncate font-mono text-xs text-zinc-400">
+              {serviceOptions[0][1]}
+            </span>
+          ) : null}
           {hideServiceSelectOnDesktop ? (
             <span className="hidden truncate font-mono text-xs text-zinc-400 lg:inline">
               {selectedLabel}
@@ -774,12 +907,12 @@ export function WorkspaceTerminal({
               )}
             />
             {projectState === "inactive"
-              ? "Inactive"
+              ? t("projects.runtime.inactive")
               : paused
-                ? "Paused"
+                ? t("projects.runtime.paused")
                 : connected
-                  ? "Live"
-                  : "Connecting..."}
+                  ? t("projects.runtime.live")
+                  : t("projects.runtime.connecting")}
           </span>
         </div>
 
@@ -795,12 +928,12 @@ export function WorkspaceTerminal({
             {paused ? (
               <>
                 <Play className="size-3" />
-                Resume
+                {t("projects.runtime.resume")}
               </>
             ) : (
               <>
                 <Pause className="size-3" />
-                Pause
+                {t("projects.runtime.pause")}
               </>
             )}
           </Button>
@@ -813,7 +946,7 @@ export function WorkspaceTerminal({
             className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <Trash2 className="size-3" />
-            Clear
+            {t("projects.runtime.clear")}
           </Button>
           <Button
             type="button"
@@ -826,12 +959,12 @@ export function WorkspaceTerminal({
             {copied ? (
               <>
                 <Check className="size-3" />
-                Copied
+                {t("common.copied")}
               </>
             ) : (
               <>
                 <Copy className="size-3" />
-                Copy
+                {t("common.copy")}
               </>
             )}
           </Button>
@@ -847,14 +980,16 @@ export function WorkspaceTerminal({
       <pre
         ref={logBoxRef}
         onScroll={handleLogScroll}
-        className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6 text-zinc-200 whitespace-pre-wrap break-words"
+        className="min-h-0 flex-1 overflow-auto px-4 pt-3 pb-4 font-mono text-xs leading-6 text-zinc-200 whitespace-pre-wrap break-words"
       >
         {projectState === "inactive" ? (
           <span className="text-zinc-500">
-            Deploy this project to stream live container logs.
+            {t("projects.runtime.emptyInactive")}
           </span>
         ) : lines.length === 0 ? (
-          <span className="text-zinc-500">Waiting for log output...</span>
+          <span className="text-zinc-500">
+            {t("projects.runtime.waitingOutput")}
+          </span>
         ) : (
           lines.map((line, i) => <LogLine key={i} line={line} />)
         )}

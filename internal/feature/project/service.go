@@ -143,7 +143,7 @@ func (s *Service) List(ctx context.Context) ([]ProjectView, error) {
 	err := s.db.NewSelect().
 		Model(&rows).
 		Where("deleted_at IS NULL").
-		OrderExpr("updated_at DESC, id DESC").
+		OrderExpr("created_at DESC, id DESC").
 		Scan(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)

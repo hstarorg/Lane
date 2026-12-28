@@ -1,3 +1,5 @@
+import i18n from "@/i18n"
+
 export type TargetType = "docker_compose" | "kubernetes"
 export type TargetMode = "local" | "agent"
 export type TargetStatus = "online" | "waiting" | "offline"
@@ -16,11 +18,11 @@ export function targetStatusDotClass(status: TargetStatus): string {
 export function targetStatusLabel(status: TargetStatus): string {
   switch (status) {
     case "online":
-      return "Online"
+      return i18n.t("targets.status.online")
     case "waiting":
-      return "Waiting for first agent connection"
+      return i18n.t("targets.status.waitingLong")
     case "offline":
-      return "Offline"
+      return i18n.t("targets.status.offline")
   }
 }
 

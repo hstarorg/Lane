@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react"
 import { Boxes, Container } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -33,6 +34,7 @@ export function CreateTargetDialog({
   existingNames,
   onCreate,
 }: CreateTargetDialogProps) {
+  const { t } = useTranslation()
   const [name, setName] = useState("")
   const [targetType, setTargetType] = useState<TargetType>("docker_compose")
   const [serverUrl, setServerUrl] = useState(() => window.location.origin)
@@ -45,15 +47,15 @@ export function CreateTargetDialog({
 
     const slug = name.trim().toLowerCase()
     if (!slug) {
-      setError("Enter a target name.")
+      setError(t("targets.errEnterName"))
       return
     }
     if (!TARGET_NAME_RE.test(slug)) {
-      setError("Use lowercase letters, numbers, and hyphens only.")
+      setError(t("targets.errNameFormat"))
       return
     }
     if (existingNames.includes(slug)) {
-      setError(`Target "${slug}" already exists.`)
+      setError(t("targets.errNameExists", { name: slug }))
       return
     }
 
@@ -68,9 +70,7 @@ export function CreateTargetDialog({
       setTargetType("docker_compose")
       onOpenChange(false)
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to register target.",
-      )
+      setError(err instanceof Error ? err.message : t("targets.errCreate"))
     } finally {
       setSubmitting(false)
     }
@@ -86,17 +86,13 @@ export function CreateTargetDialog({
     >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Add remote target</DialogTitle>
-          <DialogDescription>
-            Register an external Docker host or Kubernetes cluster. Lane will
-            generate a one-time token and install command for the outbound HTTP
-            agent.
-          </DialogDescription>
+          <DialogTitle>{t("targets.createTitle")}</DialogTitle>
+          <DialogDescription>{t("targets.createDesc")}</DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
-            <Label htmlFor="target-name">Target name</Label>
+            <Label htmlFor="target-name">{t("targets.targetNameLabel")}</Label>
             <Input
               id="target-name"
               placeholder="tokyo-vps-01"
@@ -108,7 +104,7 @@ export function CreateTargetDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>Runtime type</Label>
+            <Label>{t("targets.runtimeType")}</Label>
             <div className="grid grid-cols-2 gap-2.5">
               {(
                 [
@@ -154,7 +150,9 @@ export function CreateTargetDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="target-server-url">Lane server URL</Label>
+            <Label htmlFor="target-server-url">
+              {t("targets.serverUrlLabel")}
+            </Label>
             <Input
               id="target-server-url"
               value={serverUrl}
@@ -163,8 +161,7 @@ export function CreateTargetDialog({
               className="h-9 font-mono text-sm"
             />
             <p className="text-xs text-muted-foreground">
-              Embedded into the self-contained token so the agent knows where to
-              poll.
+              {t("targets.serverUrlHint")}
             </p>
           </div>
 
@@ -183,10 +180,10 @@ export function CreateTargetDialog({
               variant="outline"
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? "Creating..." : "Create & generate token"}
+              {submitting ? t("targets.creating") : t("targets.createSubmit")}
             </Button>
           </DialogFooter>
         </form>

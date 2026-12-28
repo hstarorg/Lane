@@ -41,11 +41,8 @@ spec:
           ports:
             - containerPort: 80
           envFrom:
-            - configMapRef:
-                name: ${projectName}-env
-                optional: true
             - secretRef:
-                name: ${projectName}-secrets
+                name: ${projectName}-env
                 optional: true
 ---
 apiVersion: v1

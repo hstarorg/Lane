@@ -15,6 +15,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -72,6 +73,7 @@ export function TargetsView({
   onResetToken,
   onDeleteTarget,
 }: TargetsViewProps) {
+  const { t } = useTranslation()
   const [query, setQuery] = useState("")
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
@@ -131,7 +133,7 @@ export function TargetsView({
       await onRefreshTargets()
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to refresh targets.",
+        err instanceof Error ? err.message : t("targets.errRefresh"),
       )
     } finally {
       setRefreshing(false)
@@ -216,7 +218,7 @@ export function TargetsView({
       })
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to load install command.",
+        err instanceof Error ? err.message : t("targets.errLoadInstallCmd"),
       )
     } finally {
       setLoadingToken(false)
@@ -240,21 +242,21 @@ export function TargetsView({
       return
     }
     if (!TARGET_NAME_RE.test(slug)) {
-      setRenameError("Use lowercase letters, numbers, and hyphens only.")
+      setRenameError(t("targets.errNameFormat"))
       return
     }
-    if (targets.some((t) => t.name === slug)) {
-      setRenameError(`Target "${slug}" already exists.`)
+    if (targets.some((item) => item.name === slug)) {
+      setRenameError(t("targets.errNameExists", { name: slug }))
       return
     }
     setBusy(true)
     try {
       await onRenameTarget(actionTarget.id, slug)
       setRenameOpen(false)
-      setNotice(`Renamed target to "${slug}".`)
+      setNotice(t("targets.noticeRenamed", { name: slug }))
     } catch (err) {
       setRenameError(
-        err instanceof Error ? err.message : "Failed to rename target.",
+        err instanceof Error ? err.message : t("targets.errRename"),
       )
     } finally {
       setBusy(false)
@@ -283,13 +285,11 @@ export function TargetsView({
         reason: "reset",
         token,
       })
-      setNotice(
-        `Secret rotated for ${updated.name}. Previous agent sessions were disconnected.`,
-      )
+      setNotice(t("targets.noticeSecretRotated", { name: updated.name }))
     } catch (err) {
       setResetConfirmOpen(false)
       setActionError(
-        err instanceof Error ? err.message : "Failed to rotate token.",
+        err instanceof Error ? err.message : t("targets.errRotate"),
       )
     } finally {
       setBusy(false)
@@ -312,11 +312,11 @@ export function TargetsView({
       if (selectedId === actionTarget.id) {
         setSelectedId(null)
       }
-      setNotice(`Deleted target "${deletedName}".`)
+      setNotice(t("targets.noticeDeleted", { name: deletedName }))
     } catch (err) {
       setDeleteConfirmOpen(false)
       setActionError(
-        err instanceof Error ? err.message : "Failed to delete target.",
+        err instanceof Error ? err.message : t("targets.errDelete"),
       )
     } finally {
       setBusy(false)
@@ -337,10 +337,19 @@ export function TargetsView({
         {/* Page Header */}
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
           <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">Targets</h1>
+            <h1 className="text-xl font-semibold tracking-tight">
+              {t("targets.title")}
+            </h1>
             <p className="text-sm text-muted-foreground">
-              {localCount} built-in local · {agentCount} remote HTTP{" "}
-              {agentCount === 1 ? "agent" : "agents"}
+              {agentCount === 1
+                ? t("targets.subtitleOne", {
+                    local: localCount,
+                    agent: agentCount,
+                  })
+                : t("targets.subtitleMany", {
+                    local: localCount,
+                    agent: agentCount,
+                  })}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -355,11 +364,11 @@ export function TargetsView({
               <RefreshCw
                 className={cn("size-3.5", refreshing && "animate-spin")}
               />
-              Refresh
+              {t("common.refresh")}
             </Button>
             <Button size="sm" onClick={() => setCreateOpen(true)}>
               <Plus className="size-3.5" />
-              Add target
+              {t("targets.addTarget")}
             </Button>
           </div>
         </div>
@@ -375,7 +384,7 @@ export function TargetsView({
               onClick={() => setActionError(null)}
               className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
             >
-              Dismiss
+              {t("common.dismiss")}
             </button>
           </div>
         ) : null}
@@ -394,7 +403,7 @@ export function TargetsView({
               onClick={() => setNotice(null)}
               className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
             >
-              Dismiss
+              {t("common.dismiss")}
             </button>
           </div>
         ) : null}
@@ -403,27 +412,33 @@ export function TargetsView({
           <div className="py-16 text-center">
             <Server className="mx-auto size-8 text-muted-foreground/60" />
             <h2 className="mt-3 text-base font-semibold">
-              No targets configured yet
+              {t("targets.emptyTitle")}
             </h2>
             <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">
-              Start Lane with Docker socket or in Kubernetes for built-in local
-              targets, or add a remote HTTP agent target now.
+              {t("targets.emptyDesc")}
             </p>
-            <Button className="mt-4" size="sm" onClick={() => setCreateOpen(true)}>
+            <Button
+              className="mt-4"
+              size="sm"
+              onClick={() => setCreateOpen(true)}
+            >
               <Plus className="size-3.5" />
-              Add target
+              {t("targets.addTarget")}
             </Button>
           </div>
         ) : (
           <div className="mt-6 flex flex-col gap-8 md:flex-row">
             {/* Left List */}
-            <aside aria-label="Target list" className="shrink-0 space-y-2.5 md:w-56">
+            <aside
+              aria-label={t("targets.listAria")}
+              className="shrink-0 space-y-2.5 md:w-56"
+            >
               {targets.length > 5 ? (
                 <div className="relative">
                   <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     type="search"
-                    placeholder="Filter targets..."
+                    placeholder={t("targets.filterPlaceholder")}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     className="h-8 pl-8 text-xs"
@@ -505,7 +520,9 @@ export function TargetsView({
                         onClick={() => void openInstallCmd(selectedTarget)}
                       >
                         <Terminal className="size-3.5" />
-                        {loadingToken ? "Loading..." : "Install cmd"}
+                        {loadingToken
+                          ? t("common.loading")
+                          : t("targets.installCmd")}
                       </Button>
                       <Button
                         type="button"
@@ -515,7 +532,7 @@ export function TargetsView({
                         className="text-muted-foreground hover:text-foreground"
                       >
                         <KeyRound className="size-3.5" />
-                        Reset secret
+                        {t("targets.resetSecret")}
                       </Button>
                       <Button
                         type="button"
@@ -525,7 +542,7 @@ export function TargetsView({
                         className="text-muted-foreground hover:text-foreground"
                       >
                         <Pencil className="size-3.5" />
-                        Rename
+                        {t("targets.rename")}
                       </Button>
                       <span
                         className={cn(
@@ -546,7 +563,7 @@ export function TargetsView({
                           className="text-muted-foreground hover:text-destructive"
                         >
                           <Trash2 className="size-3.5" />
-                          Delete
+                          {t("common.delete")}
                         </Button>
                         {!canDelete && attached.length > 0 ? (
                           <span
@@ -554,12 +571,11 @@ export function TargetsView({
                             role="tooltip"
                             className="pointer-events-none absolute right-0 bottom-full z-20 mb-2 w-max max-w-60 rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
                           >
-                            Cannot delete: {attached.length}{" "}
                             {attached.length === 1
-                              ? "project is"
-                              : "projects are"}{" "}
-                            still assigned to this target. Reassign or delete{" "}
-                            {attached.length === 1 ? "it" : "them"} first.
+                              ? t("targets.cannotDeleteOne")
+                              : t("targets.cannotDeleteMany", {
+                                  count: attached.length,
+                                })}
                           </span>
                         ) : null}
                       </span>
@@ -570,13 +586,17 @@ export function TargetsView({
                 {/* Node Details */}
                 <dl className="grid grid-cols-1 gap-4 rounded-xl border border-border bg-muted/20 p-4 sm:grid-cols-2">
                   <div className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">Hostname</dt>
+                    <dt className="text-xs text-muted-foreground">
+                      {t("targets.hostname")}
+                    </dt>
                     <dd className="mt-1 break-all font-mono text-sm text-foreground">
                       {selectedTarget.agent_info.hostname || "—"}
                     </dd>
                   </div>
                   <div className="min-w-0">
-                    <dt className="text-xs text-muted-foreground">Platform</dt>
+                    <dt className="text-xs text-muted-foreground">
+                      {t("targets.platform")}
+                    </dt>
                     <dd className="mt-1 font-mono text-sm text-foreground">
                       {selectedTarget.agent_info.os &&
                       selectedTarget.agent_info.arch
@@ -586,17 +606,17 @@ export function TargetsView({
                   </div>
                   <div className="min-w-0">
                     <dt className="text-xs text-muted-foreground">
-                      Last heartbeat
+                      {t("targets.lastHeartbeat")}
                     </dt>
                     <dd className="mt-1 text-sm text-foreground">
                       {isLocal
-                        ? "Built-in local"
+                        ? t("targets.builtInLocal")
                         : formatLastSeen(selectedTarget.last_seen_at)}
                     </dd>
                   </div>
                   <div className="min-w-0">
                     <dt className="text-xs text-muted-foreground">
-                      Agent version
+                      {t("targets.agentVersion")}
                     </dt>
                     <dd className="mt-1 font-mono text-sm text-foreground">
                       {selectedTarget.agent_info.agent_version || "—"}
@@ -604,7 +624,7 @@ export function TargetsView({
                   </div>
                   <div className="min-w-0 sm:col-span-2">
                     <dt className="text-xs text-muted-foreground">
-                      Work directory
+                      {t("targets.workDirectory")}
                     </dt>
                     <dd className="mt-1 break-all font-mono text-sm text-foreground">
                       {selectedTarget.agent_info.work_dir || "—"}
@@ -615,7 +635,9 @@ export function TargetsView({
                 {/* Assigned Projects */}
                 <section className="space-y-2.5">
                   <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-medium">Assigned projects</h3>
+                    <h3 className="text-sm font-medium">
+                      {t("targets.assignedProjects")}
+                    </h3>
                     <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
                       {attached.length}
                     </span>
@@ -623,7 +645,7 @@ export function TargetsView({
 
                   {attached.length === 0 ? (
                     <p className="border-y border-border py-4 text-sm text-muted-foreground">
-                      No projects assigned to this target yet.
+                      {t("targets.noAssignedProjects")}
                     </p>
                   ) : (
                     <ul className="divide-y divide-border border-y border-border">
@@ -649,7 +671,7 @@ export function TargetsView({
                               />
                               <Link
                                 to={`/projects/${project.name}`}
-                                className="truncate font-medium hover:underline underline-offset-4"
+                                className="truncate font-medium underline-offset-4 hover:underline"
                               >
                                 {project.display_name || project.name}
                               </Link>
@@ -660,8 +682,12 @@ export function TargetsView({
                                 }
                                 title={
                                   isCopied
-                                    ? `Copied ${project.name}`
-                                    : `Click to copy ${project.name}`
+                                    ? t("targets.copiedProjectId", {
+                                        name: project.name,
+                                      })
+                                    : t("targets.clickToCopy", {
+                                        name: project.name,
+                                      })
                                 }
                                 className="group inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                               >
@@ -673,8 +699,8 @@ export function TargetsView({
                                 )}
                               </button>
                             </div>
-                            <span className="shrink-0 text-xs text-muted-foreground capitalize">
-                              {project.state}
+                            <span className="shrink-0 text-xs text-muted-foreground">
+                              {t(`projects.state.${project.state}`)}
                             </span>
                           </li>
                         )
@@ -684,8 +710,7 @@ export function TargetsView({
 
                   {!isLocal && attached.length > 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      Reassign the projects above to another target before
-                      deleting this node.
+                      {t("targets.reassignHint")}
                     </p>
                   ) : null}
                 </section>
@@ -698,18 +723,24 @@ export function TargetsView({
       <CreateTargetDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        existingNames={targets.map((t) => t.name)}
+        existingNames={targets.map((item) => item.name)}
         onCreate={handleCreate}
       />
 
       <TokenDialog
-        key={issuedToken ? `${issuedToken.targetId}-${issuedToken.reason}-${issuedToken.token}` : "closed"}
+        key={
+          issuedToken
+            ? `${issuedToken.targetId}-${issuedToken.reason}-${issuedToken.token}`
+            : "closed"
+        }
         issued={issuedToken}
         onClose={() => setIssuedToken(null)}
         onRequestReset={
           issuedToken
             ? () => {
-                const target = targets.find((t) => t.id === issuedToken.targetId)
+                const target = targets.find(
+                  (item) => item.id === issuedToken.targetId,
+                )
                 setIssuedToken(null)
                 if (target) openResetToken(target)
               }
@@ -721,9 +752,9 @@ export function TargetsView({
       <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
-            <DialogTitle>Rename target</DialogTitle>
+            <DialogTitle>{t("targets.renameTitle")}</DialogTitle>
             <DialogDescription>
-              Update the identifier for{" "}
+              {t("targets.renameDescBefore")}{" "}
               <span className="font-mono text-foreground">
                 {actionTarget?.name}
               </span>
@@ -732,7 +763,9 @@ export function TargetsView({
           </DialogHeader>
           <form onSubmit={handleConfirmRename} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="rename-target-input">Target name</Label>
+              <Label htmlFor="rename-target-input">
+                {t("targets.targetNameLabel")}
+              </Label>
               <Input
                 id="rename-target-input"
                 value={renameInput}
@@ -750,10 +783,10 @@ export function TargetsView({
                 variant="outline"
                 onClick={() => setRenameOpen(false)}
               >
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button type="submit" disabled={busy}>
-                {busy ? "Saving..." : "Save name"}
+                {busy ? t("common.saving") : t("targets.saveName")}
               </Button>
             </DialogFooter>
           </form>
@@ -765,13 +798,9 @@ export function TargetsView({
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Reset agent secret for {actionTarget?.name}?
+              {t("targets.resetTitle", { name: actionTarget?.name ?? "" })}
             </DialogTitle>
-            <DialogDescription>
-              The current secret is revoked immediately and any active HTTP
-              long-polling session will be disconnected with 401. You must update
-              the remote agent with the newly generated token.
-            </DialogDescription>
+            <DialogDescription>{t("targets.resetDesc")}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -779,7 +808,7 @@ export function TargetsView({
               variant="outline"
               onClick={() => setResetConfirmOpen(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -787,7 +816,7 @@ export function TargetsView({
               disabled={busy}
               onClick={handleConfirmResetToken}
             >
-              {busy ? "Resetting..." : "Reset secret"}
+              {busy ? t("targets.resetting") : t("targets.resetSecret")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -797,11 +826,10 @@ export function TargetsView({
       <Dialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Delete target {actionTarget?.name}?</DialogTitle>
-            <DialogDescription>
-              Revokes the agent token and disconnects any active session.
-              Historical deployment logs remain preserved.
-            </DialogDescription>
+            <DialogTitle>
+              {t("targets.deleteTitle", { name: actionTarget?.name ?? "" })}
+            </DialogTitle>
+            <DialogDescription>{t("targets.deleteDesc")}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button
@@ -809,7 +837,7 @@ export function TargetsView({
               variant="outline"
               onClick={() => setDeleteConfirmOpen(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -817,7 +845,7 @@ export function TargetsView({
               disabled={busy}
               onClick={handleConfirmDelete}
             >
-              {busy ? "Deleting..." : "Delete target"}
+              {busy ? t("common.deleting") : t("targets.deleteConfirm")}
             </Button>
           </DialogFooter>
         </DialogContent>

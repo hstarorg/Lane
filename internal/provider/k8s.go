@@ -70,8 +70,7 @@ type preparedK8sBundle struct {
 	Workloads     []k8sWorkloadRef
 	Images        []string
 	ResourceCount int
-	HasConfigMap  bool
-	HasSecret     bool
+	HasEnvSecret  bool
 }
 
 // K8sExecutor runs Kubernetes project releases via kubectl.
@@ -133,8 +132,8 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 			return err
 		}
 		logLine(fmt.Sprintf(
-			"[prepare] rendered %d resource(s) (lane.io/project=%s, release-seq=%d, managed-env=%v, managed-secrets=%v); running server-side dry-run...",
-			bundle.ResourceCount, req.ProjectName, req.Seq, bundle.HasConfigMap, bundle.HasSecret,
+			"[prepare] rendered %d resource(s) (lane.io/project=%s, release-seq=%d, managed-env-secret=%v); running server-side dry-run...",
+			bundle.ResourceCount, req.ProjectName, req.Seq, bundle.HasEnvSecret,
 		))
 		return e.runKubectl(ctx, bundle.ManifestYAML, redact, logLine,
 			"apply", "--server-side", "--field-manager="+k8sFieldManager, "--force-conflicts", "--dry-run=server", "-n", ns, "-f", "-")
@@ -520,7 +519,7 @@ func normalizeK8sNamespace(ns string) string {
 }
 
 // prepareK8sManifests renders variables, rejects cluster-scoped resources, injects Lane project/release labels
-// (and imagePullSecrets when registries exist), and appends managed ConfigMap/Secret manifests.
+// (and imagePullSecrets when registries exist), and appends a managed env Secret when environment variables are set.
 func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	rendered := RenderTemplateVars(req.ManifestYAML, mergedVars(req))
@@ -595,37 +594,15 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 		return preparedK8sBundle{}, errors.New("manifest_yaml contains no kubernetes resources")
 	}
 
-	hasConfigMap := false
-	cmName := req.ProjectName + "-env"
-	if len(req.EnvVars) > 0 {
-		if _, exists := userDefined["configmap/"+cmName]; !exists {
-			data := make(map[string]any, len(req.EnvVars))
+	// Store all project environment variables (and any legacy secrets) in a single managed Secret (<project>-env).
+	hasEnvSecret := false
+	envSecretName := req.ProjectName + "-env"
+	if len(req.EnvVars) > 0 || len(req.Secrets) > 0 {
+		if _, exists := userDefined["secret/"+envSecretName]; !exists {
+			sdata := make(map[string]any, len(req.EnvVars)+len(req.Secrets))
 			for k, v := range req.EnvVars {
-				data[k] = v
+				sdata[k] = v
 			}
-			docs = append(docs, map[string]any{
-				"apiVersion": "v1",
-				"kind":       "ConfigMap",
-				"metadata": map[string]any{
-					"name":      cmName,
-					"namespace": ns,
-					"labels": map[string]any{
-						k8sLabelProject:    req.ProjectName,
-						k8sLabelReleaseSeq: seqStr,
-						k8sLabelManagedBy:  "lane",
-					},
-				},
-				"data": data,
-			})
-			hasConfigMap = true
-		}
-	}
-
-	hasSecret := false
-	secName := req.ProjectName + "-secrets"
-	if len(req.Secrets) > 0 {
-		if _, exists := userDefined["secret/"+secName]; !exists {
-			sdata := make(map[string]any, len(req.Secrets))
 			for k, v := range req.Secrets {
 				sdata[k] = v
 			}
@@ -634,7 +611,7 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 				"kind":       "Secret",
 				"type":       "Opaque",
 				"metadata": map[string]any{
-					"name":      secName,
+					"name":      envSecretName,
 					"namespace": ns,
 					"labels": map[string]any{
 						k8sLabelProject:    req.ProjectName,
@@ -644,7 +621,7 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 				},
 				"stringData": sdata,
 			})
-			hasSecret = true
+			hasEnvSecret = true
 		}
 	}
 
@@ -671,8 +648,7 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 		Workloads:     workloads,
 		Images:        images,
 		ResourceCount: len(docs),
-		HasConfigMap:  hasConfigMap,
-		HasSecret:     hasSecret,
+		HasEnvSecret:  hasEnvSecret,
 	}, nil
 }
 
