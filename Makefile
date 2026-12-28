@@ -12,9 +12,10 @@ LDFLAGS  := -s -w -X 'main.version=$(VERSION)'
 help: ## 显示所有可用 Make 命令
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-deps: ## 安装前后端全部依赖 (go mod tidy + pnpm install)
+deps: ## 安装前后端与测试全部依赖 (go mod tidy + pnpm install)
 	go mod tidy
 	pnpm --dir $(WEB_DIR) install
+	pnpm --dir tests/e2e install
 
 dev-server: ## 单独启动后端开发服务 (:8080；本机有 air 则热重载，否则编译直跑防孤儿进程)
 	@# shortcut: runs a static Go binary without live-reload when air is absent, install air or restart make dev after .go edits
