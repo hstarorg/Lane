@@ -65,3 +65,44 @@ test("setup owner, multi-session instant kick, and password rotation", async ({
     await secondCtx.close()
   }
 })
+
+test("bulk revoke others kicks all other sessions and header sign out ends current session", async ({
+  page,
+  browser,
+  lane,
+}) => {
+  const password = "super-secret-password-1"
+  await setupOwner(page, "admin", password)
+
+  const ctx2 = await browser.newContext({ baseURL: lane.baseURL })
+  const ctx3 = await browser.newContext({ baseURL: lane.baseURL })
+  try {
+    const p2 = await ctx2.newPage()
+    const p3 = await ctx3.newPage()
+    for (const p of [p2, p3]) {
+      await p.goto("/login")
+      await p.locator("#login-username").fill("admin")
+      await p.locator("#login-password").fill(password)
+      await p.getByRole("button", { name: "Sign in" }).click()
+      await expect(p).toHaveURL(/\/projects$/)
+    }
+
+    await page.getByRole("link", { name: "Settings" }).click()
+    await page.getByRole("button", { name: "Active sessions" }).click()
+    await page.getByRole("button", { name: "Revoke others (2)" }).click()
+    await expect(page.getByRole("status")).toContainText("Revoked 2 other sessions.")
+
+    // Both secondary contexts are immediately kicked to /login.
+    for (const p of [p2, p3]) {
+      await p.reload()
+      await expect(p).toHaveURL(/\/login$/)
+    }
+
+    // Header user dropdown Sign out ends the current session.
+    await page.getByRole("button", { name: "admin" }).click()
+    await page.getByRole("menuitem", { name: "Sign out" }).click()
+    await expect(page).toHaveURL(/\/login$/)
+  } finally {
+    await Promise.all([ctx2.close(), ctx3.close()])
+  }
+})

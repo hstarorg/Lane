@@ -1,14 +1,10 @@
 import { execFileSync } from "node:child_process"
-import { expect, setupOwner, test } from "../fixtures/lane"
-
-function hasLocalDockerImage(image: string): boolean {
-  try {
-    execFileSync("docker", ["image", "inspect", image], { stdio: "ignore" })
-    return true
-  } catch {
-    return false
-  }
-}
+import {
+  expect,
+  hasLocalDockerImage,
+  setupOwner,
+  test,
+} from "../fixtures/lane"
 
 test("create, edit, save, rename, and delete Compose and Kubernetes projects", async ({
   page,
@@ -133,8 +129,9 @@ test("full Docker Compose deploy, live 5-step stream, stop, start, down, and del
   await cm.click()
   await page.keyboard.press("ControlOrMeta+a")
   await page.keyboard.insertText(yaml)
+  await page.getByLabel("Environment variables (.env)").fill("APP_VER=1")
 
-  // Save & Deploy triggers the 5-step release pipeline and opens the live progress dialog.
+  // Save & Deploy (v1) triggers the 5-step release pipeline and opens the live progress dialog.
   await page.getByRole("button", { name: "Save & Deploy" }).click()
   const historyDialog = page.getByRole("dialog")
   await expect(
@@ -153,6 +150,28 @@ test("full Docker Compose deploy, live 5-step stream, stop, start, down, and del
   await expect(page.getByText("lane-e2e-live-log")).toBeVisible({
     timeout: 15_000,
   })
+
+  // Deploy v2 (APP_VER=2) and restore v1 snapshot from History back into the editor.
+  await page.getByRole("button", { name: "Edit", exact: true }).click()
+  await page.getByLabel("Environment variables (.env)").fill("APP_VER=2")
+  await page.getByRole("button", { name: "Save & Deploy" }).click()
+  await expect(
+    historyDialog.getByText("Deployment history (2)"),
+  ).toBeVisible({ timeout: 15_000 })
+  await expect(
+    historyDialog.locator("ul li").filter({ hasText: "Succeeded" }),
+  ).toHaveCount(2, {
+    timeout: 30_000,
+  })
+  // Select the earlier v1 entry (second item in reverse-chronological history list) and restore.
+  await historyDialog.locator("ul li button").nth(1).click()
+  await historyDialog.getByRole("button", { name: "Restore to editor" }).click()
+  await expect(historyDialog).toBeHidden()
+  await expect(page.getByLabel("Environment variables (.env)")).toHaveValue(
+    /APP_VER=1/,
+  )
+  await page.getByRole("button", { name: "Discard" }).click()
+  await page.getByRole("button", { name: "Close editor" }).click()
 
   // Switch delivery target while running: banner clarifies running workloads stay untouched.
   await page.getByRole("button", { name: "Edit", exact: true }).click()
@@ -182,4 +201,60 @@ test("full Docker Compose deploy, live 5-step stream, stop, start, down, and del
     .getByRole("button", { name: "Delete project" })
     .click()
   await expect(page).toHaveURL(/\/projects$/)
+})
+
+test("cancel in-flight Compose release from Deployments dialog", async ({
+  page,
+}) => {
+  test.skip(
+    !hasLocalDockerImage("alpine:3.25"),
+    "requires local Docker daemon with cached alpine:3.25 image",
+  )
+
+  await setupOwner(page)
+
+  await page.getByRole("button", { name: "New project" }).first().click()
+  const dialog = page.getByRole("dialog")
+  await dialog.locator("#project-display-name").fill("Cancelable Deploy")
+  await dialog.getByRole("button", { name: "Create project" }).click()
+  await expect(page).toHaveURL(/\/projects\/prj-[a-z0-9]{8}$/)
+  const projectName = new URL(page.url()).pathname.split("/").pop()!
+
+  try {
+    // A healthcheck with a 30s start_period keeps the container in "starting" during verify.
+    const yaml = [
+      "services:",
+      "  slow:",
+      "    image: alpine:3.25",
+      "    pull_policy: never",
+      '    command: ["sh", "-c", "sleep 300"]',
+      "    healthcheck:",
+      '      test: ["CMD", "false"]',
+      "      interval: 2s",
+      "      start_period: 30s",
+      "",
+    ].join("\n")
+
+    await page.locator(".cm-content").click()
+    await page.keyboard.press("ControlOrMeta+a")
+    await page.keyboard.insertText(yaml)
+    await page.getByRole("button", { name: "Save & Deploy" }).click()
+
+    const historyDialog = page.getByRole("dialog")
+    const cancelBtn = historyDialog.getByRole("button", { name: "Cancel" })
+    await expect(cancelBtn).toBeVisible({ timeout: 15_000 })
+    await cancelBtn.click()
+    await expect(historyDialog.getByText("Canceled").first()).toBeVisible({
+      timeout: 15_000,
+    })
+  } finally {
+    // Remove the container started during apply before verify was canceled.
+    try {
+      execFileSync("docker", ["compose", "-p", projectName, "down", "--remove-orphans"], {
+        stdio: "ignore",
+      })
+    } catch {
+      // Ignore if compose project was already cleaned up.
+    }
+  }
 })

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process"
+import { execFileSync, spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -146,6 +146,15 @@ export const test = base.extend<{ lane: LaneServerFixture }>({
 })
 
 export { expect }
+
+export function hasLocalDockerImage(image: string): boolean {
+  try {
+    execFileSync("docker", ["image", "inspect", image], { stdio: "ignore" })
+    return true
+  } catch {
+    return false
+  }
+}
 
 export async function setupOwner(
   page: Page,
