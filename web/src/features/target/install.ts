@@ -109,6 +109,10 @@ spec:
                 secretKeyRef:
                   name: lane-agent-token
                   key: token
+            - name: LANE_AGENT_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
 EOF`
 }
 

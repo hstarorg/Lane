@@ -42,6 +42,7 @@ type AgentConfig struct {
 	Token              string
 	ServerURL          string
 	WorkDir            string
+	Hostname           string
 	Version            string
 	InstanceID         string
 	PollTimeout        time.Duration
@@ -136,7 +137,7 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		info = *cfg.AgentInfo
 		caps = cfg.Capabilities
 	} else {
-		probedInfo, probedCaps := probeAgentWithRetry(ctx, ver, workDir, cfg.Capabilities == nil)
+		probedInfo, probedCaps := probeAgentWithRetry(ctx, ver, workDir, cfg.Hostname, cfg.Capabilities == nil)
 		info = probedInfo
 		if cfg.AgentInfo != nil {
 			info = *cfg.AgentInfo
@@ -809,8 +810,8 @@ func readServerError(r io.Reader) string {
 	return msg
 }
 
-func probeAgentWithRetry(ctx context.Context, agentVersion, workDir string, retryIfEmpty bool) (db.TargetAgentInfo, []db.TargetType) {
-	info, caps := ProbeAgentEnvironment(ctx, agentVersion, workDir)
+func probeAgentWithRetry(ctx context.Context, agentVersion, workDir, hostnameOverride string, retryIfEmpty bool) (db.TargetAgentInfo, []db.TargetType) {
+	info, caps := ProbeAgentEnvironment(ctx, agentVersion, workDir, hostnameOverride)
 	if !retryIfEmpty || len(caps) > 0 {
 		return info, caps
 	}
@@ -821,7 +822,7 @@ func probeAgentWithRetry(ctx context.Context, agentVersion, workDir string, retr
 			return info, caps
 		case <-time.After(probeStartupRetryInterval):
 		}
-		info, caps = ProbeAgentEnvironment(ctx, agentVersion, workDir)
+		info, caps = ProbeAgentEnvironment(ctx, agentVersion, workDir, hostnameOverride)
 		if len(caps) > 0 {
 			return info, caps
 		}

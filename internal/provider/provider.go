@@ -148,12 +148,15 @@ func DetectLocalDocker(ctx context.Context) (db.TargetAgentInfo, bool) {
 	}
 	composeVer := strings.TrimSpace(string(out))
 
-	infoOut, err := newChildCommand(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput()
+	infoOut, err := newChildCommand(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}\t{{.Name}}").CombinedOutput()
 	if err != nil {
 		return db.TargetAgentInfo{}, false
 	}
-	dockerVer := strings.TrimSpace(string(infoOut))
-	hostname, _ := os.Hostname()
+	dockerVer, dockerHost := parseDockerInfoOutput(string(infoOut))
+	hostname := dockerHost
+	if hostname == "" {
+		hostname, _ = os.Hostname()
+	}
 
 	return db.TargetAgentInfo{
 		Hostname:       hostname,
@@ -163,6 +166,15 @@ func DetectLocalDocker(ctx context.Context) (db.TargetAgentInfo, bool) {
 		RuntimeVersion: "Docker " + dockerVer + " · Compose " + composeVer,
 		WorkDir:        "data/projects",
 	}, true
+}
+
+func parseDockerInfoOutput(raw string) (serverVersion string, hostName string) {
+	line := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	ver, host, _ := strings.Cut(line, "\t")
+	return strings.TrimSpace(ver), strings.TrimSpace(host)
 }
 
 func DetectLocalK8s() (db.TargetAgentInfo, bool) {
@@ -180,8 +192,11 @@ func DetectLocalK8s() (db.TargetAgentInfo, bool) {
 	}, true
 }
 
-func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (db.TargetAgentInfo, []db.TargetType) {
-	hostname, _ := os.Hostname()
+func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir, hostnameOverride string) (db.TargetAgentInfo, []db.TargetType) {
+	hostname := strings.TrimSpace(hostnameOverride)
+	if hostname == "" {
+		hostname, _ = os.Hostname()
+	}
 	info := db.TargetAgentInfo{
 		Hostname:     hostname,
 		OS:           runtime.GOOS,
@@ -195,13 +210,17 @@ func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (d
 	if dockerInfo, ok := DetectLocalDocker(ctx); ok {
 		caps = append(caps, db.TargetTypeDockerCompose)
 		runtimes = append(runtimes, dockerInfo.RuntimeVersion)
+		// Prefer the Docker daemon's host name over the container's random ID when running containerized.
+		if strings.TrimSpace(hostnameOverride) == "" && dockerInfo.Hostname != "" {
+			info.Hostname = dockerInfo.Hostname
+		}
 	}
 
 	inCluster := false
 	if _, err := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); err == nil {
 		inCluster = true
 	}
-	if inCluster || hasKubectl(ctx) {
+	if inCluster || hasConfiguredK8s(ctx) {
 		caps = append(caps, db.TargetTypeKubernetes)
 		if inCluster {
 			runtimes = append(runtimes, "Kubernetes (in-cluster)")
@@ -217,13 +236,15 @@ func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (d
 	return info, caps
 }
 
-func hasKubectl(ctx context.Context) bool {
+func hasConfiguredK8s(ctx context.Context) bool {
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return newChildCommand(probeCtx, "kubectl", "version", "--client").Run() == nil
+	// Require a configured kubeconfig context so bundled kubectl in Docker-only containers does not advertise K8s.
+	out, err := newChildCommand(probeCtx, "kubectl", "config", "current-context").Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
 var (

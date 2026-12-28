@@ -184,3 +184,14 @@ func TestSanitizedChildEnvStripsLaneVars(t *testing.T) {
 		t.Fatalf("expected non-LANE and extra env vars preserved, got %v", got)
 	}
 }
+
+func TestParseDockerInfoOutput(t *testing.T) {
+	ver, host := parseDockerInfoOutput("28.0.4\thk-vps-01\n")
+	if ver != "28.0.4" || host != "hk-vps-01" {
+		t.Fatalf("parseDockerInfoOutput = (%q, %q), want (28.0.4, hk-vps-01)", ver, host)
+	}
+	ver, host = parseDockerInfoOutput("27.5.0\n")
+	if ver != "27.5.0" || host != "" {
+		t.Fatalf("parseDockerInfoOutput without host = (%q, %q)", ver, host)
+	}
+}

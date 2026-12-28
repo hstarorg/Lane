@@ -34,6 +34,7 @@ type Config struct {
 	AgentToken    string
 	AgentServer   string
 	AgentWorkDir  string
+	AgentHostname string
 	AgentCACert   string
 	AgentInsecure bool
 }
@@ -49,6 +50,7 @@ func LoadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
 	fs.StringVar(&cfg.AgentServer, "server", os.Getenv("LANE_AGENT_SERVER"), "Optional control plane URL override for -agent")
 	fs.StringVar(&cfg.AgentWorkDir, "work-dir", os.Getenv("LANE_AGENT_WORK_DIR"), "Optional project workspace directory for -agent")
+	fs.StringVar(&cfg.AgentHostname, "hostname", os.Getenv("LANE_AGENT_HOSTNAME"), "Optional host/node name reported by -agent")
 	fs.StringVar(&cfg.AgentCACert, "ca-cert", os.Getenv("LANE_AGENT_CA_CERT"), "Optional PEM CA certificate path for -agent HTTPS verification")
 	fs.BoolVar(&cfg.AgentInsecure, "insecure-skip-verify", envBool("LANE_AGENT_INSECURE"), "Skip TLS certificate verification for -agent (self-signed HTTPS)")
 	return cfg, fs.Parse(args)
@@ -75,6 +77,7 @@ func main() {
 			Token:              cfg.AgentToken,
 			ServerURL:          cfg.AgentServer,
 			WorkDir:            cfg.AgentWorkDir,
+			Hostname:           cfg.AgentHostname,
 			Version:            buildVersion(),
 			CACertPath:         cfg.AgentCACert,
 			InsecureSkipVerify: cfg.AgentInsecure,
