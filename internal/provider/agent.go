@@ -26,6 +26,7 @@ import (
 const (
 	maxConcurrentAgentCommands   = 16
 	maxConcurrentAgentLogStreams = 8
+	maxConcurrentAgentExecs      = 4
 	maxEventBatchCount           = 32
 	maxEventBatchBytes         = 256 << 10 // 256 KiB per POST /agent/events (below server's 4 MiB BodyLimit)
 	maxEventLineBytes          = 64 << 10  // 64 KiB cap per log line
@@ -75,6 +76,8 @@ func SupportedAgentCommands() []string {
 		"cancel",
 		"registry_test",
 		"system_info",
+		"exec",
+		"exec_input",
 	}
 }
 
@@ -186,9 +189,12 @@ pollLoop:
 			connected = true
 		}
 		if cmd != nil {
-			if cmd.Kind == "cancel" {
+			switch cmd.Kind {
+			case "cancel":
 				a.handleCancelCommand(*cmd)
-			} else {
+			case "exec_input":
+				a.handleExecInputCommand(*cmd)
+			default:
 				a.dispatchCommand(runCtx, *cmd)
 			}
 		}
@@ -333,7 +339,9 @@ func newAgentRunner(ctx context.Context, cfg AgentConfig, stopRun context.Cancel
 		k8sExec:     k8sExec,
 		cmdSem:      make(chan struct{}, maxConcurrentAgentCommands),
 		logSem:      make(chan struct{}, maxConcurrentAgentLogStreams),
+		execSem:     make(chan struct{}, maxConcurrentAgentExecs),
 		activeCmds:  make(map[string]context.CancelFunc),
+		activeExecs: make(map[string]ExecSession),
 		stopRun:     stopRun,
 	}, closeClient, nil
 }
@@ -358,12 +366,14 @@ type agentRunner struct {
 	composeExec Executor
 	k8sExec     Executor
 
-	cmdSem     chan struct{}
-	logSem     chan struct{}
-	wg         sync.WaitGroup
-	mu         sync.Mutex
-	activeCmds map[string]context.CancelFunc
-	authErr    error
+	cmdSem      chan struct{}
+	logSem      chan struct{}
+	execSem     chan struct{}
+	wg          sync.WaitGroup
+	mu          sync.Mutex
+	activeCmds  map[string]context.CancelFunc
+	activeExecs map[string]ExecSession
+	authErr     error
 	stopRun    context.CancelFunc
 }
 
@@ -482,16 +492,44 @@ func (a *agentRunner) handleCancelCommand(cmd wireCommand) {
 	}
 	a.mu.Lock()
 	cancel := a.activeCmds[payload.CommandID]
+	execSess := a.activeExecs[payload.CommandID]
 	a.mu.Unlock()
+	if execSess != nil {
+		_ = execSess.Close()
+	}
 	if cancel != nil {
 		cancel()
 	}
 }
 
+func (a *agentRunner) handleExecInputCommand(cmd wireCommand) {
+	var payload ExecInputPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil || payload.CommandID == "" {
+		return
+	}
+	a.mu.Lock()
+	sess := a.activeExecs[payload.CommandID]
+	a.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	if payload.Cols > 0 && payload.Rows > 0 {
+		_ = sess.Resize(payload.Cols, payload.Rows)
+	}
+	if payload.DataB64 != "" {
+		if raw, err := base64.StdEncoding.DecodeString(payload.DataB64); err == nil && len(raw) > 0 {
+			_, _ = sess.Write(raw)
+		}
+	}
+}
+
 func (a *agentRunner) dispatchCommand(runCtx context.Context, cmd wireCommand) {
 	sem := a.cmdSem
-	if cmd.Kind == "logs" {
+	switch cmd.Kind {
+	case "logs":
 		sem = a.logSem
+	case "exec":
+		sem = a.execSem
 	}
 	select {
 	case sem <- struct{}{}:
@@ -667,6 +705,64 @@ func (a *agentRunner) executeCommand(parentCtx, cmdCtx context.Context, cancelCm
 			Done:      true,
 		})
 
+	case "exec":
+		var req ExecRequest
+		if err := json.Unmarshal(cmd.Payload, &req); err != nil {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "invalid exec payload: " + err.Error(),
+				Done:      true,
+			})
+			return
+		}
+		opener, ok := a.executorFor(req.TargetType).(ExecOpener)
+		if !ok {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "executor does not support interactive shell",
+				Done:      true,
+			})
+			return
+		}
+		sess, err := opener.OpenExec(cmdCtx, req)
+		if err != nil {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     err.Error(),
+				Done:      true,
+			})
+			return
+		}
+		a.mu.Lock()
+		a.activeExecs[cmd.ID] = sess
+		a.mu.Unlock()
+		defer func() {
+			_ = sess.Close()
+			a.mu.Lock()
+			delete(a.activeExecs, cmd.ID)
+			a.mu.Unlock()
+		}()
+
+		stream := a.newEventStream(parentCtx, cancelCmd, cmd.ID, "", 25*time.Millisecond, 2*time.Second, false)
+		buf := make([]byte, 8192)
+		for {
+			n, rErr := sess.Read(buf)
+			if n > 0 {
+				stream.SendRaw(buf[:n])
+			}
+			if rErr != nil {
+				break
+			}
+		}
+		waitErr := sess.Wait()
+		stream.Close()
+
+		finalEv := AgentEvent{CommandID: cmd.ID, Done: true}
+		if waitErr != nil && cmdCtx.Err() == nil {
+			finalEv.Error = waitErr.Error()
+		}
+		a.reportFinal(parentCtx, finalEv)
+
 	default:
 		a.reportFinal(parentCtx, AgentEvent{
 			CommandID: cmd.ID,
@@ -737,6 +833,25 @@ func (s *eventStream) Send(line string) {
 	}
 }
 
+func (s *eventStream) SendRaw(raw []byte) {
+	if len(raw) == 0 {
+		return
+	}
+	encoded, err := json.Marshal(base64.StdEncoding.EncodeToString(raw))
+	if err != nil {
+		return
+	}
+	ev := AgentEvent{
+		CommandID: s.cmdID,
+		StepKey:   s.stepKey,
+		Data:      encoded,
+	}
+	select {
+	case s.ch <- ev:
+	case <-s.parentCtx.Done():
+	}
+}
+
 func (s *eventStream) Close() {
 	close(s.ch)
 	<-s.done
@@ -780,7 +895,7 @@ func (s *eventStream) loop() {
 				flush(false)
 				return
 			}
-			evBytes := len(ev.LogLine) + 128
+			evBytes := len(ev.LogLine) + len(ev.Data) + 128
 			if len(batch) > 0 && (len(batch) >= maxEventBatchCount || batchBytes+evBytes > maxEventBatchBytes) {
 				flush(false)
 			}

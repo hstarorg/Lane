@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"sync"
 	"time"
@@ -315,6 +316,43 @@ func (h *AgentHub) Enqueue(targetID int64, cmd AgentCommand, onEvent func(AgentE
 	h.watches[cmd.ID] = &commandWatch{
 		targetID: targetID,
 		onEvent:  onEvent,
+	}
+	s.queue = append(s.queue, cmd)
+	wakeWaiter(s)
+	return nil
+}
+
+// SendControl queues a fire-and-forget control command (such as exec_input) without creating a watch.
+// Consecutive exec_input data chunks for the same terminal session are coalesced to keep typing responsive.
+func (h *AgentHub) SendControl(targetID int64, cmd AgentCommand) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.sessions[targetID]
+	if !ok || (time.Now().After(s.expiresAt) && s.waiterCh == nil) {
+		return errs.Conflict("target agent is offline")
+	}
+	if !sessionSupportsCommand(s, cmd.Kind) {
+		return errs.BadRequest("target agent does not support command \"" + cmd.Kind + "\" (please upgrade agent)")
+	}
+	if cmd.Kind == "exec_input" && len(s.queue) > 0 {
+		if incoming, ok := cmd.Payload.(ExecInputPayload); ok && incoming.DataB64 != "" && incoming.Cols == 0 && incoming.Rows == 0 {
+			last := &s.queue[len(s.queue)-1]
+			if last.Kind == "exec_input" {
+				if prev, ok := last.Payload.(ExecInputPayload); ok && prev.CommandID == incoming.CommandID && prev.DataB64 != "" && prev.Cols == 0 && prev.Rows == 0 {
+					a, errA := base64.StdEncoding.DecodeString(prev.DataB64)
+					b, errB := base64.StdEncoding.DecodeString(incoming.DataB64)
+					if errA == nil && errB == nil && len(a)+len(b) <= maxExecInputChunk {
+						prev.DataB64 = base64.StdEncoding.EncodeToString(append(a, b...))
+						last.Payload = prev
+						wakeWaiter(s)
+						return nil
+					}
+				}
+			}
+		}
+	}
+	if len(s.queue) >= maxQueuedAgentCommands {
+		return errs.Conflict("target agent command queue is full")
 	}
 	s.queue = append(s.queue, cmd)
 	wakeWaiter(s)
