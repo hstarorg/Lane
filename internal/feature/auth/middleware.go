@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"time"
+
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/errs"
 	"github.com/labstack/echo/v5"
@@ -23,6 +25,7 @@ func RequireAuth(svc *Service) echo.MiddlewareFunc {
 			if err != nil {
 				return err
 			}
+			svc.TouchSession(c.Request().Context(), session, extractSessionMeta(c, time.Now().UTC()))
 			c.Set(ctxKeySession, session)
 			c.Set(ctxKeyUser, user)
 			return next(c)

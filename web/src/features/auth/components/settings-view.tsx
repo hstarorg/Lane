@@ -2,11 +2,17 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import {
   Check,
+  Clock,
+  Globe,
   KeyRound,
   LoaderCircle,
   LogOut,
+  MapPin,
+  Monitor,
   Package,
   Shield,
+  Smartphone,
+  Tablet,
 } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -23,7 +29,50 @@ import {
 type SettingsTab = "registries" | "sessions" | "security"
 
 function formatDateTime(iso: string): string {
-  return new Date(iso).toLocaleString()
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  })
+}
+
+function formatLastSeen(iso: string): string {
+  const diffSec = Math.max(
+    0,
+    Math.floor((Date.now() - new Date(iso).getTime()) / 1000),
+  )
+  if (diffSec < 60) return "a few seconds ago"
+  const mins = Math.floor(diffSec / 60)
+  if (mins < 60) return mins === 1 ? "1 minute ago" : `${mins} minutes ago`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return hours === 1 ? "1 hour ago" : `${hours} hours ago`
+  const days = Math.floor(hours / 24)
+  return days === 1 ? "1 day ago" : `${days} days ago`
+}
+
+function sessionTitle(session: SessionItem): string {
+  const parts = [session.device, session.os].filter(Boolean)
+  if (parts.length > 0) return parts.join(" · ")
+  return `Session #${session.id}`
+}
+
+function SessionDeviceIcon({ deviceType }: { deviceType: string }) {
+  switch (deviceType) {
+    case "desktop":
+      return <Monitor className="size-4 shrink-0 text-muted-foreground" />
+    case "mobile":
+      return <Smartphone className="size-4 shrink-0 text-muted-foreground" />
+    case "tablet":
+      return <Tablet className="size-4 shrink-0 text-muted-foreground" />
+    default:
+      return <Shield className="size-4 shrink-0 text-muted-foreground" />
+  }
 }
 
 function parseTab(raw: string | null, hasRegistries: boolean): SettingsTab {
@@ -113,7 +162,7 @@ export function SettingsView({
       items: [
         {
           id: "sessions",
-          label: "Online sessions",
+          label: "Active sessions",
           icon: Shield,
           badge: loadingSessions ? undefined : sessions.length,
         },
@@ -262,10 +311,11 @@ export function SettingsView({
               <section className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
-                    <h2 className="text-base font-semibold">Online sessions</h2>
+                    <h2 className="text-base font-semibold">Active sessions</h2>
                     <p className="text-xs text-muted-foreground">
-                      Revoking a session deletes it from the database
-                      immediately and closes any active log streams.
+                      Active devices and sessions on your account. Revoking a
+                      session signs it out immediately and closes active log
+                      streams.
                     </p>
                   </div>
                   {otherCount > 0 ? (
@@ -320,45 +370,111 @@ export function SettingsView({
                     No active sessions found.
                   </p>
                 ) : (
-                  <ul className="divide-y divide-border border-y border-border">
-                    {sessions.map((session) => (
-                      <li
-                        key={session.id}
-                        className="flex flex-wrap items-center justify-between gap-3 py-3.5 text-sm"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <Shield className="size-4 text-muted-foreground" />
-                            <span className="font-mono font-medium">
-                              Session #{session.id}
-                            </span>
-                            {session.is_current ? (
-                              <span className="rounded-full border border-teal-600/20 bg-teal-600/10 px-2 py-0.5 text-xs font-medium text-teal-700 dark:text-teal-300">
-                                Current session
+                  <ul className="space-y-3">
+                    {sessions.map((session) => {
+                      const hasBrowserOrIP = Boolean(
+                        session.browser || session.ip,
+                      )
+                      return (
+                        <li
+                          key={session.id}
+                          className="overflow-hidden rounded-xl border border-border bg-background"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 bg-muted/20 px-4 py-3">
+                            <div className="flex min-w-0 items-center gap-2.5 text-sm font-medium text-foreground">
+                              <SessionDeviceIcon
+                                deviceType={session.device_type}
+                              />
+                              <span className="truncate">
+                                {sessionTitle(session)}
                               </span>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              {session.is_current ? (
+                                <span className="rounded-full bg-foreground px-2.5 py-0.5 text-xs font-medium text-background">
+                                  Current Session
+                                </span>
+                              ) : null}
+                              <Button
+                                type="button"
+                                variant={
+                                  session.is_current ? "ghost" : "outline"
+                                }
+                                size="sm"
+                                disabled={busySessionId !== null}
+                                onClick={() => handleRevoke(session)}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                {busySessionId === session.id
+                                  ? "Revoking..."
+                                  : session.is_current
+                                    ? "Sign out"
+                                    : "Revoke"}
+                              </Button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2 px-4 py-3.5 text-xs text-muted-foreground">
+                            {hasBrowserOrIP ? (
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                <Globe className="size-3.5 shrink-0 text-muted-foreground/80" />
+                                {session.browser ? (
+                                  <span>
+                                    Browser:{" "}
+                                    <span className="text-foreground/90">
+                                      {session.browser}
+                                    </span>
+                                  </span>
+                                ) : null}
+                                {session.browser && session.ip ? (
+                                  <span aria-hidden="true">·</span>
+                                ) : null}
+                                {session.ip ? (
+                                  <span>
+                                    IP address:{" "}
+                                    <span className="font-mono text-foreground/90">
+                                      {session.ip}
+                                    </span>
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : null}
+
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <Clock className="size-3.5 shrink-0 text-muted-foreground/80" />
+                              <span>
+                                Login:{" "}
+                                <span className="text-foreground/90">
+                                  {formatDateTime(session.created_at)}
+                                </span>
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span>
+                                Last Seen:{" "}
+                                <span className="text-foreground/90">
+                                  {formatLastSeen(
+                                    session.last_seen_at || session.created_at,
+                                  )}
+                                </span>
+                              </span>
+                            </div>
+
+                            {session.location ? (
+                              <div className="flex items-center gap-2">
+                                <MapPin className="size-3.5 shrink-0 text-muted-foreground/80" />
+                                <span>
+                                  Location:{" "}
+                                  <span className="text-foreground/90">
+                                    {session.location}
+                                  </span>
+                                </span>
+                              </div>
                             ) : null}
                           </div>
-                          <div className="pl-6 text-xs text-muted-foreground">
-                            Signed in {formatDateTime(session.created_at)} ·
-                            Expires {formatDateTime(session.expires_at)}
-                          </div>
-                        </div>
-
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={busySessionId !== null}
-                          onClick={() => handleRevoke(session)}
-                        >
-                          {busySessionId === session.id
-                            ? "Revoking..."
-                            : session.is_current
-                              ? "Sign out"
-                              : "Revoke"}
-                        </Button>
-                      </li>
-                    ))}
+                        </li>
+                      )
+                    })}
                   </ul>
                 )}
               </section>

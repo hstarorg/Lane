@@ -202,33 +202,66 @@ func TestAuthSessionsKickAndChangePassword(t *testing.T) {
 	}
 	c1 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
 
-	// Open two more sessions from other devices.
+	// Open two more sessions from other devices with realistic UA & proxy headers.
 	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": "owner",
 		"password": "password-1",
-	}, nil, nil)
+	}, nil, map[string]string{
+		"User-Agent":      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+		"X-Forwarded-For": "130.211.243.209",
+		"CF-IPCountry":    "TW",
+	})
 	c2 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
 
 	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": "owner",
 		"password": "password-1",
-	}, nil, nil)
+	}, nil, map[string]string{
+		"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+	})
 	c3 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
 
-	// List sessions from c1 -> should see 3 sessions with exactly 1 current.
-	rec = doJSON(srv, http.MethodGet, "/api/v1/auth/sessions", nil, c1, nil)
+	// Simulate legacy session (c1 created with empty UA) making an authenticated request from Chrome on Windows -> TouchSession backfills and persists metadata.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/auth/sessions", nil, c1, map[string]string{
+		"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /sessions = %d %s", rec.Code, rec.Body.String())
 	}
 	var listResp struct {
 		Sessions []struct {
-			ID        int64 `json:"id"`
-			IsCurrent bool  `json:"is_current"`
+			ID         int64  `json:"id"`
+			IsCurrent  bool   `json:"is_current"`
+			Device     string `json:"device"`
+			DeviceType string `json:"device_type"`
+			OS         string `json:"os"`
+			Browser    string `json:"browser"`
+			IP         string `json:"ip"`
+			Location   string `json:"location"`
+			LastSeenAt string `json:"last_seen_at"`
 		} `json:"sessions"`
 	}
 	decodeJSON(t, rec, &listResp)
 	if len(listResp.Sessions) != 3 {
 		t.Fatalf("expected 3 sessions, got %d", len(listResp.Sessions))
+	}
+	var sawMacEdge, sawIPhoneSafari, sawBackfilledWinChrome bool
+	for _, s := range listResp.Sessions {
+		if s.LastSeenAt == "" {
+			t.Fatalf("expected last_seen_at populated for session %d", s.ID)
+		}
+		if s.Device == "Macintosh" && s.OS == "macOS" && s.Browser == "Edge" && s.IP == "130.211.243.209" && s.Location == "TW" && s.DeviceType == "desktop" {
+			sawMacEdge = true
+		}
+		if s.Device == "iPhone" && s.OS == "iOS" && s.Browser == "Safari" && s.DeviceType == "mobile" {
+			sawIPhoneSafari = true
+		}
+		if s.IsCurrent && s.Device == "PC" && s.OS == "Windows" && s.Browser == "Chrome" && s.Location == "Local network" {
+			sawBackfilledWinChrome = true
+		}
+	}
+	if !sawMacEdge || !sawIPhoneSafari || !sawBackfilledWinChrome {
+		t.Fatalf("expected parsed session metadata (macEdge=%v, iPhoneSafari=%v, backfilled=%v), got %+v", sawMacEdge, sawIPhoneSafari, sawBackfilledWinChrome, listResp.Sessions)
 	}
 
 	// Kick one non-current session individually.

@@ -37,10 +37,17 @@ type meResponse struct {
 }
 
 type sessionItemResponse struct {
-	ID        int64     `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
-	IsCurrent bool      `json:"is_current"`
+	ID         int64     `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	IsCurrent  bool      `json:"is_current"`
+	Device     string    `json:"device"`
+	DeviceType string    `json:"device_type"`
+	OS         string    `json:"os"`
+	Browser    string    `json:"browser"`
+	IP         string    `json:"ip"`
+	Location   string    `json:"location"`
 }
 
 type changePasswordRequest struct {
@@ -89,7 +96,12 @@ func handleSetup(svc *Service) echo.HandlerFunc {
 		if err := c.Bind(&req); err != nil {
 			return errs.BadRequest("invalid JSON request body")
 		}
-		user, session, token, err := svc.Setup(c.Request().Context(), req.Username, req.Password)
+		user, session, token, err := svc.Setup(
+			c.Request().Context(),
+			req.Username,
+			req.Password,
+			extractSessionMeta(c, time.Now().UTC()),
+		)
 		if err != nil {
 			return err
 		}
@@ -116,7 +128,13 @@ func handleLogin(svc *Service) echo.HandlerFunc {
 		if cookie, err := c.Cookie(SessionCookieName); err == nil {
 			prevToken = cookie.Value
 		}
-		user, session, token, err := svc.Login(c.Request().Context(), req.Username, req.Password, prevToken)
+		user, session, token, err := svc.Login(
+			c.Request().Context(),
+			req.Username,
+			req.Password,
+			prevToken,
+			extractSessionMeta(c, time.Now().UTC()),
+		)
 		if err != nil {
 			slog.Warn("login failed",
 				"event", "auth.login_failed",
@@ -179,11 +197,19 @@ func handleListSessions(svc *Service) echo.HandlerFunc {
 		}
 		items := make([]sessionItemResponse, 0, len(sessions))
 		for _, s := range sessions {
+			meta := sessionMetaFromData(s.Data, s.CreatedAt)
 			items = append(items, sessionItemResponse{
-				ID:        s.ID,
-				CreatedAt: s.CreatedAt,
-				ExpiresAt: s.ExpiresAt,
-				IsCurrent: s.ID == current.ID,
+				ID:         s.ID,
+				CreatedAt:  s.CreatedAt,
+				LastSeenAt: meta.LastSeenAt,
+				ExpiresAt:  s.ExpiresAt,
+				IsCurrent:  s.ID == current.ID,
+				Device:     meta.Device,
+				DeviceType: meta.DeviceType,
+				OS:         meta.OS,
+				Browser:    meta.Browser,
+				IP:         meta.IP,
+				Location:   meta.Location,
 			})
 		}
 		return c.JSON(http.StatusOK, map[string]any{"sessions": items})
