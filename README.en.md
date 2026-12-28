@@ -1,6 +1,6 @@
 # Lane
 
-[中文](./README.md) | **English**
+[中文](./README.md) | **English** | [Website & Docs](https://lane.hstar.org/en/)
 
 Lightweight self-hosted deployment platform for **Docker Compose** and **Kubernetes**, built for solo developers.
 

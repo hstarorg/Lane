@@ -1,6 +1,6 @@
 # Lane
 
-**中文** | [English](./README.en.md)
+**中文** | [English](./README.en.md) | [官网与文档](https://lane.hstar.org)
 
 面向个人开发者的轻量级自托管应用部署平台，统一管理 **Docker Compose** 与 **Kubernetes**。
 

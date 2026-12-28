@@ -61,7 +61,7 @@ server {
 
 Caddy 默认自动透传 `Host` 头并支持 WebSocket 与流式响应，配置最为简洁：
 
-```caddyfile
+```txt
 lane.example.com {
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1

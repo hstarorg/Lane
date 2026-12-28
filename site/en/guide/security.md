@@ -61,7 +61,7 @@ server {
 
 Caddy preserves the original `Host` header and supports WebSockets out of the box:
 
-```caddyfile
+```txt
 lane.example.com {
     reverse_proxy 127.0.0.1:8080 {
         flush_interval -1
