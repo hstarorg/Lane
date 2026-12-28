@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -224,7 +226,58 @@ func hasKubectl(ctx context.Context) bool {
 	return exec.CommandContext(probeCtx, "kubectl", "version", "--client").Run() == nil
 }
 
-var varExprRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+var (
+	varExprRe      = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+	projectSlugRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$`)
+	k8sNamespaceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$`)
+	logServiceRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+)
+
+func ValidateProjectName(name string) error {
+	if !projectSlugRe.MatchString(name) {
+		return fmt.Errorf("invalid project name %q", name)
+	}
+	return nil
+}
+
+func ValidateK8sNamespace(ns string) error {
+	trimmed := strings.TrimSpace(ns)
+	if trimmed == "" {
+		return nil
+	}
+	if !k8sNamespaceRe.MatchString(trimmed) {
+		return fmt.Errorf("invalid kubernetes namespace %q", ns)
+	}
+	return nil
+}
+
+func ValidateLogService(svc string) error {
+	trimmed := strings.TrimSpace(svc)
+	if trimmed == "" {
+		return nil
+	}
+	if !logServiceRe.MatchString(trimmed) {
+		return fmt.Errorf("invalid service or pod name %q", svc)
+	}
+	return nil
+}
+
+func ValidateLogSince(since string) error {
+	trimmed := strings.TrimSpace(since)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return errors.New("invalid log since value")
+	}
+	if _, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return nil
+	}
+	if d, err := time.ParseDuration(trimmed); err == nil && d > 0 {
+		return nil
+	}
+	return fmt.Errorf("invalid log since value %q", since)
+}
 
 func RenderTemplateVars(input string, vars map[string]string) string {
 	return varExprRe.ReplaceAllStringFunc(input, func(match string) string {

@@ -212,11 +212,20 @@ func TestBuildK8sLogArgs(t *testing.T) {
 		t.Fatalf("unexpected k8s log args (duration): %v", args)
 	}
 
-	// Follow=false + RFC3339 Since + specific pod => no -f, uses --since-time.
+	// Follow=false + RFC3339 Since + specific pod => no -f, uses --since-time and -- before pod name.
 	noFollow := false
 	ts := "2026-12-28T01:00:00Z"
 	args = buildK8sLogArgs(LogRequest{ProjectName: "demo", Service: "demo-pod-1", Follow: &noFollow, Since: ts})
-	if slices.Contains(args, "-f") || !slices.Contains(args, "--since-time="+ts) || args[len(args)-1] != "demo-pod-1" {
+	if slices.Contains(args, "-f") || !slices.Contains(args, "--since-time="+ts) || args[len(args)-2] != "--" || args[len(args)-1] != "demo-pod-1" {
 		t.Fatalf("unexpected k8s log args (rfc3339): %v", args)
+	}
+
+	// Reject option-like service, namespace, project name, and since values.
+	exec := NewK8sExecutor()
+	if err := exec.StreamLogs(t.Context(), LogRequest{ProjectName: "demo", Service: "--namespace=kube-system"}, nil); err == nil {
+		t.Fatalf("expected k8s StreamLogs to reject flag-like service")
+	}
+	if err := exec.StreamLogs(t.Context(), LogRequest{ProjectName: "demo", K8sNamespace: "--all-namespaces"}, nil); err == nil {
+		t.Fatalf("expected k8s StreamLogs to reject invalid namespace")
 	}
 }

@@ -81,6 +81,12 @@ func NewK8sExecutor() *K8sExecutor {
 }
 
 func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey string, onLog func(string)) error {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return err
+	}
+	if err := ValidateK8sNamespace(req.K8sNamespace); err != nil {
+		return err
+	}
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	redact := MergeRedactSecrets(req.Secrets, req.Registries)
 	logLine := func(s string) {
@@ -196,6 +202,12 @@ func (e *K8sExecutor) dumpVerifyDiagnostics(ctx context.Context, ns, projectName
 }
 
 func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return err
+	}
+	if err := ValidateK8sNamespace(req.K8sNamespace); err != nil {
+		return err
+	}
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	selector := k8sLabelProject + "=" + req.ProjectName
 	switch req.Action {
@@ -238,6 +250,12 @@ func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 }
 
 func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([]ServiceRuntime, error) {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return nil, err
+	}
+	if err := ValidateK8sNamespace(req.K8sNamespace); err != nil {
+		return nil, err
+	}
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	selector := k8sLabelProject + "=" + req.ProjectName
 	podOut, err := exec.CommandContext(ctx, "kubectl", "get", "pods", "-n", ns, "-l", selector, "-o", "json").CombinedOutput()
@@ -354,6 +372,18 @@ func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([
 }
 
 func (e *K8sExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return err
+	}
+	if err := ValidateK8sNamespace(req.K8sNamespace); err != nil {
+		return err
+	}
+	if err := ValidateLogService(req.Service); err != nil {
+		return err
+	}
+	if err := ValidateLogSince(req.Since); err != nil {
+		return err
+	}
 	args := buildK8sLogArgs(req)
 	err := runStreamingCmd(ctx, "", nil, "", req.Secrets, onLine, "kubectl", args...)
 	if ctx.Err() != nil {
@@ -387,7 +417,7 @@ func buildK8sLogArgs(req LogRequest) []string {
 		}
 	}
 	if svc := strings.TrimSpace(req.Service); svc != "" {
-		args = append(args, svc)
+		args = append(args, "--", svc)
 	} else {
 		args = append(args, "-l", k8sLabelProject+"="+req.ProjectName)
 	}

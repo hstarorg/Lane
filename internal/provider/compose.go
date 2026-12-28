@@ -36,6 +36,9 @@ func (e *ComposeExecutor) projectDir(projectName string) string {
 }
 
 func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey string, onLog func(string)) error {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return err
+	}
 	dir := e.projectDir(req.ProjectName)
 	redact := MergeRedactSecrets(req.Secrets, req.Registries)
 	logLine := func(s string) {
@@ -134,6 +137,9 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 }
 
 func (e *ComposeExecutor) RunAction(ctx context.Context, req ActionRequest) error {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return err
+	}
 	dir := e.projectDir(req.ProjectName)
 	var args []string
 	switch req.Action {
@@ -175,6 +181,9 @@ type composePSItem struct {
 }
 
 func (e *ComposeExecutor) InspectServices(ctx context.Context, req ActionRequest) ([]ServiceRuntime, error) {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return nil, err
+	}
 	dir := e.projectDir(req.ProjectName)
 	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", req.ProjectName, "ps", "--all", "--format", "json")
 	if _, err := os.Stat(dir); err == nil {
@@ -280,6 +289,15 @@ func ParseComposePSJSON(raw []byte) ([]ServiceRuntime, error) {
 }
 
 func (e *ComposeExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error {
+	if err := ValidateProjectName(req.ProjectName); err != nil {
+		return err
+	}
+	if err := ValidateLogService(req.Service); err != nil {
+		return err
+	}
+	if err := ValidateLogSince(req.Since); err != nil {
+		return err
+	}
 	dir := e.projectDir(req.ProjectName)
 	args := buildComposeLogArgs(req)
 	err := e.runCmd(ctx, dirIfExists(dir), nil, req.Secrets, onLine, "docker", args...)
@@ -307,7 +325,7 @@ func buildComposeLogArgs(req LogRequest) []string {
 		args = append(args, "--since", since)
 	}
 	if svc := strings.TrimSpace(req.Service); svc != "" {
-		args = append(args, svc)
+		args = append(args, "--", svc)
 	}
 	return args
 }
@@ -416,8 +434,8 @@ func (e *ComposeExecutor) dumpFailureLogs(ctx context.Context, dir, projectName,
 	logCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	args := []string{"compose", "-p", projectName, "logs", "--tail", "40", "--no-color"}
-	if serviceName != "" {
-		args = append(args, serviceName)
+	if svc := strings.TrimSpace(serviceName); svc != "" && ValidateLogService(svc) == nil {
+		args = append(args, "--", svc)
 	}
 	_ = e.runCmd(logCtx, dirIfExists(dir), nil, redact, logLine, "docker", args...)
 }

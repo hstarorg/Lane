@@ -213,6 +213,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ProjectView, erro
 	ns := "default"
 	if in.TargetType == db.TargetTypeKubernetes && strings.TrimSpace(in.K8sNamespace) != "" {
 		ns = strings.TrimSpace(in.K8sNamespace)
+		if err := provider.ValidateK8sNamespace(ns); err != nil {
+			return ProjectView{}, errs.BadRequest(err.Error())
+		}
 	}
 
 	now := time.Now().UTC()
@@ -292,6 +295,8 @@ func (s *Service) Update(ctx context.Context, name string, in UpdateInput) (Proj
 		ns := strings.TrimSpace(*in.K8sNamespace)
 		if ns == "" {
 			ns = "default"
+		} else if err := provider.ValidateK8sNamespace(ns); err != nil {
+			return ProjectView{}, errs.BadRequest(err.Error())
 		}
 		row.K8sNamespace = ns
 	}
@@ -571,6 +576,9 @@ func (s *Service) StreamLogs(
 	tail int,
 	onLine func(line string),
 ) error {
+	if err := provider.ValidateLogService(serviceName); err != nil {
+		return errs.BadRequest(err.Error())
+	}
 	row, err := s.findActiveByName(ctx, name)
 	if err != nil {
 		return err

@@ -112,10 +112,24 @@ func TestValidateAndWriteProjectFiles(t *testing.T) {
 }
 
 func TestBuildComposeLogArgsAndSystemInfo(t *testing.T) {
-	// Default Follow=nil => --follow included.
+	// Default Follow=nil => --follow included and -- precedes positional service.
 	args := buildComposeLogArgs(LogRequest{ProjectName: "demo", Tail: 50, Service: "api", Since: "15m"})
-	if !slices.Contains(args, "--follow") || !slices.Contains(args, "--since") || !slices.Contains(args, "15m") || args[len(args)-1] != "api" {
+	if !slices.Contains(args, "--follow") || !slices.Contains(args, "--since") || !slices.Contains(args, "15m") || args[len(args)-2] != "--" || args[len(args)-1] != "api" {
 		t.Fatalf("unexpected default compose log args: %v", args)
+	}
+
+	// Option injection and traversal payloads are rejected at executor boundary.
+	exec := NewComposeExecutor(t.TempDir())
+	for _, badSvc := range []string{"--namespace=kube-system", "-f", "api --help", "../escape"} {
+		if err := exec.StreamLogs(t.Context(), LogRequest{ProjectName: "demo", Service: badSvc}, nil); err == nil {
+			t.Fatalf("expected StreamLogs to reject service %q", badSvc)
+		}
+	}
+	if err := exec.StreamLogs(t.Context(), LogRequest{ProjectName: "../escape"}, nil); err == nil {
+		t.Fatalf("expected StreamLogs to reject traversal project name")
+	}
+	if err := exec.StreamLogs(t.Context(), LogRequest{ProjectName: "demo", Since: "--all"}, nil); err == nil {
+		t.Fatalf("expected StreamLogs to reject option-like Since")
 	}
 
 	noFollow := false
