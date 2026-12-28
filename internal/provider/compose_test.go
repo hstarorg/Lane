@@ -129,6 +129,40 @@ func TestValidateAndWriteProjectFiles(t *testing.T) {
 	if err := writeProjectFiles(dir, map[string]string{"alias.conf": "overwrite"}); err == nil {
 		t.Fatalf("expected symlink leaf overwrite to be rejected")
 	}
+
+	// Untracked user volume data MUST be preserved while dropped managed files are pruned.
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0o750); err != nil {
+		t.Fatalf("mkdir data: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data", "db.sqlite"), []byte("keep-me"), 0o600); err != nil {
+		t.Fatalf("write user data: %v", err)
+	}
+	if err := writeProjectFiles(dir, map[string]string{"nginx.conf": "server { listen 8080; }"}); err != nil {
+		t.Fatalf("second writeProjectFiles: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "conf", "sub", "app.yaml")); !os.IsNotExist(err) {
+		t.Fatalf("expected dropped managed file conf/sub/app.yaml to be pruned")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "conf")); !os.IsNotExist(err) {
+		t.Fatalf("expected empty parent directory conf/ to be pruned")
+	}
+	if dataRaw, err := os.ReadFile(filepath.Join(dir, "data", "db.sqlite")); err != nil || string(dataRaw) != "keep-me" {
+		t.Fatalf("untracked user data was altered or deleted: %q err=%v", string(dataRaw), err)
+	}
+
+	// Clearing all managed files removes remaining managed files and index, still keeping user data.
+	if err := writeProjectFiles(dir, nil); err != nil {
+		t.Fatalf("clear writeProjectFiles: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nginx.conf")); !os.IsNotExist(err) {
+		t.Fatalf("expected nginx.conf to be removed when Files cleared")
+	}
+	if _, err := os.Stat(filepath.Join(dir, managedFilesManifest)); !os.IsNotExist(err) {
+		t.Fatalf("expected managed files index to be removed when Files cleared")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "data", "db.sqlite")); err != nil {
+		t.Fatalf("user data must remain intact: %v", err)
+	}
 }
 
 func TestBuildComposeLogArgsAndSystemInfo(t *testing.T) {

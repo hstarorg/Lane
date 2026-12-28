@@ -512,12 +512,15 @@ func writeTempFile(dir, pattern string, data []byte) (string, error) {
 	return name, nil
 }
 
+const managedFilesManifest = ".lane-files.json"
+
 var reservedComposeFiles = map[string]struct{}{
-	"compose.yaml":        {},
-	"compose.yml":         {},
-	"docker-compose.yaml": {},
-	"docker-compose.yml":  {},
-	".env":                {},
+	"compose.yaml":         {},
+	"compose.yml":          {},
+	"docker-compose.yaml":  {},
+	"docker-compose.yml":   {},
+	".env":                 {},
+	managedFilesManifest:   {},
 }
 
 func validateProjectFilePath(raw string) (string, error) {
@@ -554,23 +557,32 @@ func validateProjectFiles(files map[string]string) (map[string]string, error) {
 }
 
 func writeProjectFiles(projectDir string, files map[string]string) error {
-	if len(files) == 0 {
-		return nil
-	}
 	root, err := os.OpenRoot(projectDir)
 	if err != nil {
 		return fmt.Errorf("open project root: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 
+	var prevManaged []string
+	hadManifest := false
+	if raw, err := root.ReadFile(managedFilesManifest); err == nil {
+		hadManifest = true
+		_ = json.Unmarshal(raw, &prevManaged)
+	}
+	if len(files) == 0 && !hadManifest {
+		return nil
+	}
+
 	keys := make([]string, 0, len(files))
+	currentSet := make(map[string]struct{}, len(files))
 	for k := range files {
-		keys = append(keys, k)
+		slashRel := filepath.ToSlash(k)
+		keys = append(keys, slashRel)
+		currentSet[slashRel] = struct{}{}
 	}
 	sort.Strings(keys)
 
-	for _, rel := range keys {
-		slashRel := filepath.ToSlash(rel)
+	for _, slashRel := range keys {
 		parent := path.Dir(slashRel)
 		if parent != "." {
 			var cur string
@@ -600,32 +612,74 @@ func writeProjectFiles(projectDir string, files map[string]string) error {
 			return fmt.Errorf("refusing to overwrite symlink %q", slashRel)
 		}
 
-		var randBuf [8]byte
-		_, _ = rand.Read(randBuf[:])
-		tmpName := ".lane-file-" + hex.EncodeToString(randBuf[:])
-		tmpRel := tmpName
-		if parent != "." {
-			tmpRel = parent + "/" + tmpName
+		if err := atomicWriteRootFile(root, slashRel, []byte(files[slashRel])); err != nil {
+			return fmt.Errorf("write file %s: %w", slashRel, err)
 		}
+	}
 
-		f, openErr := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if openErr != nil {
-			return fmt.Errorf("stage file %s: %w", rel, openErr)
+	// Remove files previously written by Lane that were dropped from this release, without touching user data volumes.
+	for _, oldRaw := range prevManaged {
+		oldRel, err := validateProjectFilePath(oldRaw)
+		if err != nil {
+			continue
 		}
-		_, writeErr := f.Write([]byte(files[rel]))
-		closeErr := f.Close()
-		if writeErr != nil {
-			_ = root.Remove(tmpRel)
-			return fmt.Errorf("write file %s: %w", rel, writeErr)
+		oldSlash := filepath.ToSlash(oldRel)
+		if _, keep := currentSet[oldSlash]; keep {
+			continue
 		}
-		if closeErr != nil {
-			_ = root.Remove(tmpRel)
-			return fmt.Errorf("close file %s: %w", rel, closeErr)
+		st, statErr := root.Lstat(oldSlash)
+		if statErr != nil || !st.Mode().IsRegular() {
+			continue
 		}
-		if err := root.Rename(tmpRel, slashRel); err != nil {
-			_ = root.Remove(tmpRel)
-			return fmt.Errorf("commit file %s: %w", rel, err)
+		_ = root.Remove(oldSlash)
+		for dir := path.Dir(oldSlash); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if err := root.Remove(dir); err != nil {
+				break
+			}
 		}
+	}
+
+	if len(keys) > 0 {
+		manifestBytes, err := json.Marshal(keys)
+		if err != nil {
+			return fmt.Errorf("marshal managed files index: %w", err)
+		}
+		if err := atomicWriteRootFile(root, managedFilesManifest, manifestBytes); err != nil {
+			return fmt.Errorf("write managed files index: %w", err)
+		}
+	} else if hadManifest {
+		_ = root.Remove(managedFilesManifest)
+	}
+	return nil
+}
+
+func atomicWriteRootFile(root *os.Root, slashRel string, data []byte) error {
+	var randBuf [8]byte
+	_, _ = rand.Read(randBuf[:])
+	tmpName := ".lane-file-" + hex.EncodeToString(randBuf[:])
+	parent := path.Dir(slashRel)
+	tmpRel := tmpName
+	if parent != "." {
+		tmpRel = parent + "/" + tmpName
+	}
+
+	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = root.Remove(tmpRel)
+		return writeErr
+	}
+	if closeErr != nil {
+		_ = root.Remove(tmpRel)
+		return closeErr
+	}
+	if err := root.Rename(tmpRel, slashRel); err != nil {
+		_ = root.Remove(tmpRel)
+		return err
 	}
 	return nil
 }
