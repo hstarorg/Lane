@@ -312,6 +312,17 @@ func (e *ComposeExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine
 	return err
 }
 
+func (e *ComposeExecutor) OpenExec(ctx context.Context, req ExecRequest) (ExecSession, error) {
+	valid, err := ValidateExecRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	dir := e.projectDir(valid.ProjectName)
+	args := []string{"compose", "-p", valid.ProjectName, "exec", "-e", "TERM=xterm-256color", "--", valid.Service}
+	args = append(args, execShellArgs(valid.Shell)...)
+	return startPTYSession(ctx, dirIfExists(dir), nil, valid.Cols, valid.Rows, "docker", args...)
+}
+
 func buildComposeLogArgs(req LogRequest) []string {
 	tail := req.Tail
 	if tail <= 0 || tail > 2000 {

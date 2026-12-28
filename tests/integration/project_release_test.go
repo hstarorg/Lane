@@ -1,10 +1,13 @@
 package integration_test
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -567,5 +570,470 @@ func TestRuntimeTargetResolutionAndStateReconciliation(t *testing.T) {
 	decodeJSON(t, rec, &projResp)
 	if projResp.Project.State != db.ProjectStateInactive || projResp.Project.CurrentReleaseID != nil {
 		t.Fatalf("expected persisted inactive project, got %+v", projResp.Project)
+	}
+}
+
+type controllableReleaseExecutor struct {
+	stubExecutor
+	mu           sync.Mutex
+	applyEntered chan struct{}
+	applyGate    chan struct{}
+	logsEntered  chan struct{}
+}
+
+func (e *controllableReleaseExecutor) resetApply() {
+	e.mu.Lock()
+	e.applyEntered = make(chan struct{}, 1)
+	e.applyGate = make(chan struct{})
+	e.mu.Unlock()
+}
+
+func (e *controllableReleaseExecutor) RunStep(ctx context.Context, req provider.ReleaseRequest, stepKey string, onLog func(string)) error {
+	if stepKey == "apply" {
+		onLog("apply-started")
+		e.mu.Lock()
+		entered := e.applyEntered
+		gate := e.applyGate
+		e.mu.Unlock()
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-gate:
+			onLog("apply-done")
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return e.stubExecutor.RunStep(ctx, req, stepKey, onLog)
+}
+
+func (e *controllableReleaseExecutor) StreamLogs(ctx context.Context, _ provider.LogRequest, onLine func(string)) error {
+	onLine("live-container-log")
+	select {
+	case e.logsEntered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func TestLiveReleaseSSECancelKickAndRecovery(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("live-sse-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	execCtrl := &controllableReleaseExecutor{
+		logsEntered: make(chan struct{}, 2),
+	}
+	logStream := release.NewLiveLogStream()
+
+	srv := server.New(database, nil, "test-live-sse")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	authSvc.SetSessionKickHook(logStream.KickSession)
+	targetSvc := target.NewService(database, secretKey, hub)
+	projectSvc := project.NewService(database, secretKey, locker, hub, execCtrl, execCtrl)
+	authSvc.SetSessionKickHook(projectSvc.KickSession)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, execCtrl, execCtrl, logStream)
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Setup primary session (session 1).
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("setup = %d", rec.Code)
+	}
+	cookie1 := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	// Login helper for secondary sessions (used to test instant kick closing live SSE).
+	loginSession := func() (*http.Cookie, int64) {
+		r := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+			"username": "owner",
+			"password": "password-123",
+		}, nil, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("login = %d %s", r.Code, r.Body.String())
+		}
+		c := findCookie(r.Result().Cookies(), auth.SessionCookieName)
+		meRec := doJSON(srv, http.MethodGet, "/api/v1/auth/me", nil, c, nil)
+		var me struct {
+			SessionID int64 `json:"session_id"`
+		}
+		decodeJSON(t, meRec, &me)
+		return c, me.SessionID
+	}
+
+	// Seed local-docker target and create project.
+	now := time.Now().UTC()
+	localTarget := &db.Target{
+		Name:       "local-docker",
+		TargetType: db.TargetTypeDockerCompose,
+		Mode:       db.TargetModeLocal,
+		LastSeenAt: &now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if _, err := database.NewInsert().Model(localTarget).Exec(ctx); err != nil {
+		t.Fatalf("insert local target: %v", err)
+	}
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
+		"name":          "stream-app",
+		"display_name":  "Stream App",
+		"target_type":   "docker_compose",
+		"target_id":     localTarget.ID,
+		"manifest_yaml": "services:\n  app:\n    image: nginx:alpine\n",
+	}, cookie1, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /projects = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify GET /api/v1/projects list endpoint.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects", nil, cookie1, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /projects = %d %s", rec.Code, rec.Body.String())
+	}
+	var projList struct {
+		Projects []project.ProjectView `json:"projects"`
+	}
+	decodeJSON(t, rec, &projList)
+	if len(projList.Projects) != 1 || projList.Projects[0].Name != "stream-app" {
+		t.Fatalf("GET /projects = %+v", projList.Projects)
+	}
+
+	// 1. Start Release #1 paused in apply step; verify Session 2 live SSE is severed immediately on kick,
+	//    then Session 1 cancels the release and observes live SSE done(canceled).
+	execCtrl.resetApply()
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/stream-app/releases", map[string]string{
+		"version": "1.0.0",
+	}, cookie1, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /releases #1 = %d %s", rec.Code, rec.Body.String())
+	}
+	var rel1Resp struct {
+		Release release.ReleaseView `json:"release"`
+	}
+	decodeJSON(t, rec, &rel1Resp)
+
+	select {
+	case <-execCtrl.applyEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for release #1 to enter apply step")
+	}
+
+	cookie2, session2ID := loginSession()
+	sse2Ctx, cancelSSE2 := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelSSE2()
+	req2, _ := http.NewRequestWithContext(sse2Ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/releases/%d/stream", ts.URL, rel1Resp.Release.ID), nil)
+	req2.AddCookie(cookie2)
+	resp2, err := ts.Client().Do(req2)
+	if err != nil {
+		t.Fatalf("open release SSE on session 2: %v", err)
+	}
+	defer func() { _ = resp2.Body.Close() }()
+
+	sse2GotSnapshot := make(chan struct{}, 1)
+	sse2Closed := make(chan struct{})
+	go func() {
+		defer close(sse2Closed)
+		sc := bufio.NewScanner(resp2.Body)
+		for sc.Scan() {
+			if strings.HasPrefix(sc.Text(), "event: snapshot") {
+				select {
+				case sse2GotSnapshot <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	select {
+	case <-sse2GotSnapshot:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("session 2 release SSE did not receive initial snapshot")
+	}
+	// Give Subscribe a brief moment to register after snapshot flush, then kick session 2.
+	time.Sleep(30 * time.Millisecond)
+	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/auth/sessions/%d", session2ID), nil, cookie1, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("kick session 2 = %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-sse2Closed:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("session 2 release SSE was not closed promptly after kick")
+	}
+
+	// Open live release SSE on Session 1, then cancel Release #1 via POST /releases/:id/cancel.
+	sse1Ctx, cancelSSE1 := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelSSE1()
+	req1, _ := http.NewRequestWithContext(sse1Ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/releases/%d/stream", ts.URL, rel1Resp.Release.ID), nil)
+	req1.AddCookie(cookie1)
+	resp1, err := ts.Client().Do(req1)
+	if err != nil {
+		t.Fatalf("open release SSE on session 1: %v", err)
+	}
+	defer func() { _ = resp1.Body.Close() }()
+
+	sse1GotSnapshot := make(chan struct{}, 1)
+	sse1BodyCh := make(chan string, 1)
+	go func() {
+		var sb strings.Builder
+		sc := bufio.NewScanner(resp1.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			sb.WriteString(line)
+			sb.WriteByte('\n')
+			if strings.HasPrefix(line, "event: snapshot") {
+				select {
+				case sse1GotSnapshot <- struct{}{}:
+				default:
+				}
+			}
+		}
+		sse1BodyCh <- sb.String()
+	}()
+	select {
+	case <-sse1GotSnapshot:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("session 1 release SSE did not receive initial snapshot")
+	}
+	time.Sleep(30 * time.Millisecond)
+
+	rec = doJSON(srv, http.MethodPost, fmt.Sprintf("/api/v1/releases/%d/cancel", rel1Resp.Release.ID), nil, cookie1, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("POST /releases/:id/cancel = %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case sseOut := <-sse1BodyCh:
+		if !strings.Contains(sseOut, "event: done") || !strings.Contains(sseOut, `"status":"canceled"`) {
+			t.Fatalf("expected canceled done event on SSE, got:\n%s", sseOut)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("session 1 release SSE did not close after cancel")
+	}
+
+	// Verify DB persisted canceled status and skipped trailing verify step.
+	rec = doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/releases/%d", rel1Resp.Release.ID), nil, cookie1, nil)
+	decodeJSON(t, rec, &rel1Resp)
+	if rel1Resp.Release.Status != db.ReleaseStatusCanceled {
+		t.Fatalf("release #1 status = %s, want canceled", rel1Resp.Release.Status)
+	}
+	if len(rel1Resp.Release.Steps) != 5 || rel1Resp.Release.Steps[4].Status != db.StepStatusSkipped {
+		t.Fatalf("expected verify step skipped after cancel, got %+v", rel1Resp.Release.Steps)
+	}
+
+	// 2. Start Release #2 and verify live SSE delivers live log line + step transitions + done(succeeded).
+	execCtrl.resetApply()
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/stream-app/releases", map[string]string{
+		"version": "1.0.1",
+	}, cookie1, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /releases #2 = %d %s", rec.Code, rec.Body.String())
+	}
+	var rel2Resp struct {
+		Release release.ReleaseView `json:"release"`
+	}
+	decodeJSON(t, rec, &rel2Resp)
+
+	select {
+	case <-execCtrl.applyEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for release #2 to enter apply step")
+	}
+
+	sseLiveCtx, cancelLive := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelLive()
+	reqLive, _ := http.NewRequestWithContext(sseLiveCtx, http.MethodGet, fmt.Sprintf("%s/api/v1/releases/%d/stream", ts.URL, rel2Resp.Release.ID), nil)
+	reqLive.AddCookie(cookie1)
+	respLive, err := ts.Client().Do(reqLive)
+	if err != nil {
+		t.Fatalf("open live release #2 SSE: %v", err)
+	}
+	defer func() { _ = respLive.Body.Close() }()
+
+	liveGotSnap := make(chan struct{}, 1)
+	liveBodyCh := make(chan string, 1)
+	go func() {
+		var sb strings.Builder
+		sc := bufio.NewScanner(respLive.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			sb.WriteString(line)
+			sb.WriteByte('\n')
+			if strings.HasPrefix(line, "event: snapshot") {
+				select {
+				case liveGotSnap <- struct{}{}:
+				default:
+				}
+			}
+		}
+		liveBodyCh <- sb.String()
+	}()
+	select {
+	case <-liveGotSnap:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("live SSE #2 did not receive snapshot")
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(execCtrl.applyGate)
+
+	select {
+	case out := <-liveBodyCh:
+		if !strings.Contains(out, "apply-done") || !strings.Contains(out, `"status":"succeeded"`) {
+			t.Fatalf("expected live apply-done and succeeded on SSE, got:\n%s", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("live SSE #2 did not close on completion")
+	}
+
+	// 3. Verify GET /api/v1/releases (recent across projects) and keyset pagination on project releases.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/releases?limit=10", nil, cookie1, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /releases = %d %s", rec.Code, rec.Body.String())
+	}
+	var recentResp struct {
+		Releases []release.ReleaseView `json:"releases"`
+	}
+	decodeJSON(t, rec, &recentResp)
+	if len(recentResp.Releases) != 2 || recentResp.Releases[0].Seq != 2 || recentResp.Releases[1].Seq != 1 {
+		t.Fatalf("GET /releases unexpected order: %+v", recentResp.Releases)
+	}
+
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/stream-app/releases?before_seq=2&limit=1", nil, cookie1, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /projects/stream-app/releases?before_seq=2 = %d", rec.Code)
+	}
+	decodeJSON(t, rec, &recentResp)
+	if len(recentResp.Releases) != 1 || recentResp.Releases[0].Seq != 1 {
+		t.Fatalf("expected keyset pagination to return seq 1, got %+v", recentResp.Releases)
+	}
+
+	// 4. Project HTTP SSE /logs/stream delivers ready + log and terminates immediately on session kick.
+	cookie3, session3ID := loginSession()
+	logCtx, cancelLog := context.WithTimeout(ctx, 4*time.Second)
+	defer cancelLog()
+	reqLog, _ := http.NewRequestWithContext(logCtx, http.MethodGet, ts.URL+"/api/v1/projects/stream-app/logs/stream?tail=50", nil)
+	reqLog.AddCookie(cookie3)
+	respLog, err := ts.Client().Do(reqLog)
+	if err != nil {
+		t.Fatalf("open project logs SSE: %v", err)
+	}
+	defer func() { _ = respLog.Body.Close() }()
+
+	logGotLine := make(chan struct{}, 1)
+	logClosed := make(chan string, 1)
+	go func() {
+		var sb strings.Builder
+		sc := bufio.NewScanner(respLog.Body)
+		for sc.Scan() {
+			line := sc.Text()
+			sb.WriteString(line)
+			sb.WriteByte('\n')
+			if strings.Contains(line, "live-container-log") {
+				select {
+				case logGotLine <- struct{}{}:
+				default:
+				}
+			}
+		}
+		logClosed <- sb.String()
+	}()
+	select {
+	case <-logGotLine:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("project logs SSE did not receive live-container-log")
+	}
+
+	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/auth/sessions/%d", session3ID), nil, cookie1, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("kick session 3 = %d", rec.Code)
+	}
+	select {
+	case out := <-logClosed:
+		if !strings.Contains(out, "event: ready") || !strings.Contains(out, "live-container-log") {
+			t.Fatalf("unexpected project logs SSE output: %s", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("project logs SSE was not severed immediately after session kick")
+	}
+
+	// Invalid option-like ?service= query emits SSE error without invoking executor.
+	badLogReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/projects/stream-app/logs/stream?service=--namespace=kube-system", nil)
+	badLogReq.AddCookie(cookie1)
+	badLogResp, err := ts.Client().Do(badLogReq)
+	if err != nil {
+		t.Fatalf("bad service logs SSE request: %v", err)
+	}
+	var badLogBuf strings.Builder
+	sc := bufio.NewScanner(badLogResp.Body)
+	for sc.Scan() {
+		badLogBuf.WriteString(sc.Text())
+		badLogBuf.WriteByte('\n')
+	}
+	_ = badLogResp.Body.Close()
+	if !strings.Contains(badLogBuf.String(), "event: error") {
+		t.Fatalf("expected event: error for flag-like service param, got:\n%s", badLogBuf.String())
+	}
+
+	// 5. RecoverOrphaned marks interrupted pending/running releases and steps as failed on startup.
+	orphanRel := &db.Release{
+		ProjectID:        projList.Projects[0].ID,
+		TargetID:         localTarget.ID,
+		Seq:              99,
+		Version:          "9.9.9",
+		Status:           db.ReleaseStatusRunning,
+		SnapshotManifest: "services:\n  app:\n    image: nginx\n",
+		SnapshotEnvVars:  map[string]string{},
+		CreatedAt:        now,
+	}
+	if _, err := database.NewInsert().Model(orphanRel).Exec(ctx); err != nil {
+		t.Fatalf("insert orphan release: %v", err)
+	}
+	orphanSteps := []db.ReleaseStep{
+		{ReleaseID: orphanRel.ID, StepOrder: 1, StepKey: "preflight", StepName: "Preflight", Status: db.StepStatusSucceeded, CreatedAt: now},
+		{ReleaseID: orphanRel.ID, StepOrder: 2, StepKey: "prepare", StepName: "Prepare", Status: db.StepStatusRunning, CreatedAt: now},
+		{ReleaseID: orphanRel.ID, StepOrder: 3, StepKey: "pull", StepName: "Pull", Status: db.StepStatusPending, CreatedAt: now},
+	}
+	if _, err := database.NewInsert().Model(&orphanSteps).Exec(ctx); err != nil {
+		t.Fatalf("insert orphan steps: %v", err)
+	}
+
+	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {
+		t.Fatalf("RecoverOrphaned: %v", err)
+	}
+	rec = doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/releases/%d", orphanRel.ID), nil, cookie1, nil)
+	var recovResp struct {
+		Release release.ReleaseView `json:"release"`
+	}
+	decodeJSON(t, rec, &recovResp)
+	if recovResp.Release.Status != db.ReleaseStatusFailed || !strings.Contains(recovResp.Release.ErrorMessage, "restarted") {
+		t.Fatalf("expected orphaned release recovered as failed, got %+v", recovResp.Release)
+	}
+	if recovResp.Release.Steps[0].Status != db.StepStatusSucceeded ||
+		recovResp.Release.Steps[1].Status != db.StepStatusFailed ||
+		recovResp.Release.Steps[2].Status != db.StepStatusFailed {
+		t.Fatalf("unexpected recovered step statuses: %+v", recovResp.Release.Steps)
 	}
 }

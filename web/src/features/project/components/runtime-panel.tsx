@@ -13,6 +13,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  SquareTerminal,
   Terminal,
   Trash2,
 } from "lucide-react"
@@ -348,6 +349,7 @@ interface ServiceStatusStripProps {
   projectState: ProjectState
   selectedService: string
   onSelectServiceLogs: (filterKey: string) => void
+  onOpenShell?: (svc: ServiceRuntime) => void
   onRefresh: () => void
 }
 
@@ -359,6 +361,7 @@ export function ServiceStatusStrip({
   projectState,
   selectedService,
   onSelectServiceLogs,
+  onOpenShell,
   onRefresh,
 }: ServiceStatusStripProps) {
   const [copiedPortKey, setCopiedPortKey] = useState<string | null>(null)
@@ -524,36 +527,55 @@ export function ServiceStatusStrip({
                     ) : null}
                   </button>
 
-                  {svc.ports.length > 0 ? (
-                    <div className="flex flex-wrap gap-1 border-t border-border/50 bg-muted/20 px-3 py-1.5 pl-7">
-                      {svc.ports.map((p) => {
-                        const label = formatDockerPort(p)
-                        const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
-                        const isCopied = copiedPortKey === portKey
-                        return (
-                          <button
-                            key={portKey}
-                            type="button"
-                            onClick={() => void handleCopyPort(portKey, label)}
-                            title={
-                              isCopied
-                                ? `Copied ${label}`
-                                : `Click to copy ${label}`
-                            }
-                            className={cn(
-                              "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-muted",
-                              p.published_port
-                                ? "border-border bg-muted/40 text-foreground"
-                                : "border-border/70 text-muted-foreground",
-                            )}
-                          >
-                            <span>{label}</span>
-                            {isCopied ? (
-                              <Check className="size-3 text-teal-600 dark:text-teal-400" />
-                            ) : null}
-                          </button>
-                        )
-                      })}
+                  {svc.ports.length > 0 || onOpenShell ? (
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 bg-muted/20 px-3 py-1.5 pl-7">
+                      <div className="flex min-w-0 flex-wrap gap-1">
+                        {svc.ports.map((p) => {
+                          const label = formatDockerPort(p)
+                          const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
+                          const isCopied = copiedPortKey === portKey
+                          return (
+                            <button
+                              key={portKey}
+                              type="button"
+                              onClick={() => void handleCopyPort(portKey, label)}
+                              title={
+                                isCopied
+                                  ? `Copied ${label}`
+                                  : `Click to copy ${label}`
+                              }
+                              className={cn(
+                                "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-muted",
+                                p.published_port
+                                  ? "border-border bg-muted/40 text-foreground"
+                                  : "border-border/70 text-muted-foreground",
+                              )}
+                            >
+                              <span>{label}</span>
+                              {isCopied ? (
+                                <Check className="size-3 text-teal-600 dark:text-teal-400" />
+                              ) : null}
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      {onOpenShell ? (
+                        <button
+                          type="button"
+                          disabled={svc.state !== "running"}
+                          onClick={() => onOpenShell(svc)}
+                          title={
+                            svc.state === "running"
+                              ? `Open interactive shell in ${svc.name}`
+                              : "Container is not running"
+                          }
+                          className="ml-auto inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          <SquareTerminal className="size-3 text-muted-foreground" />
+                          <span>Bash</span>
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </li>

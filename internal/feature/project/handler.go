@@ -1,12 +1,18 @@
 package project
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
+	"time"
 
+	"github.com/coder/websocket"
 	"github.com/hstarorg/lane/internal/errs"
 	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/provider"
@@ -23,6 +29,7 @@ func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot.POST("/:name/actions/:action", handleAction(svc))
 	prot.GET("/:name/runtime", handleInspectRuntime(svc))
 	prot.GET("/:name/logs/stream", handleStreamLogs(svc))
+	prot.GET("/:name/exec", handleExec(svc))
 	prot.DELETE("/:name", handleDelete(svc))
 }
 
@@ -174,6 +181,166 @@ func handleStreamLogs(svc *Service) echo.HandlerFunc {
 		if err != nil {
 			writeSSE("error", map[string]string{"message": err.Error()})
 		}
+		return nil
+	}
+}
+
+const execIdleTimeout = 15 * time.Minute
+
+type execClientMsg struct {
+	Type string `json:"type"` // "input" | "resize"
+	Data string `json:"data,omitempty"`
+	Cols uint16 `json:"cols,omitempty"`
+	Rows uint16 `json:"rows,omitempty"`
+}
+
+func handleExec(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		name := c.Param("name")
+		colsVal, _ := strconv.Atoi(c.QueryParam("cols"))
+		rowsVal, _ := strconv.Atoi(c.QueryParam("rows"))
+		cols, rows := provider.ClampExecSize(uint16(max(0, colsVal)), uint16(max(0, rowsVal)))
+
+		in := ExecOpenInput{
+			Service:   c.QueryParam("service"),
+			Container: c.QueryParam("container"),
+			Shell:     c.QueryParam("shell"),
+			Cols:      cols,
+			Rows:      rows,
+		}
+		// Reject invalid request parameters with HTTP 400 before upgrading to WebSocket.
+		if _, err := provider.ValidateExecRequest(provider.ExecRequest{
+			ProjectName: name,
+			Service:     in.Service,
+			Container:   in.Container,
+			Shell:       in.Shell,
+			Cols:        in.Cols,
+			Rows:        in.Rows,
+		}); err != nil {
+			return errs.BadRequest(err.Error())
+		}
+
+		// Upgrade first (enforces same-origin 403) so runtime/agent errors can be sent as readable WS frames.
+		conn, err := websocket.Accept(c.Response(), c.Request(), nil)
+		if err != nil {
+			return nil
+		}
+		defer func() { _ = conn.CloseNow() }()
+		conn.SetReadLimit(64 << 10)
+
+		session := auth.CurrentSession(c)
+		execSess, execCtx, cleanup, err := svc.OpenExec(c.Request().Context(), session.ID, name, in)
+		if err != nil {
+			msg, _ := json.Marshal(map[string]string{"type": "error", "message": err.Error()})
+			_ = conn.Write(c.Request().Context(), websocket.MessageText, msg)
+			_ = conn.Close(websocket.StatusNormalClosure, "exec open failed")
+			return nil
+		}
+		defer func() {
+			_ = execSess.Close()
+			cleanup()
+		}()
+
+		slog.Info("container exec session opened",
+			"event", "project.exec_open",
+			"project", name,
+			"service", c.QueryParam("service"),
+			"ip", c.RealIP(),
+		)
+
+		wsCtx, cancelWS := context.WithCancel(execCtx)
+		defer cancelWS()
+
+		idleTimer := time.NewTimer(execIdleTimeout)
+		defer idleTimer.Stop()
+		var idleMu sync.Mutex
+		resetIdle := func() {
+			idleMu.Lock()
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(execIdleTimeout)
+			idleMu.Unlock()
+		}
+
+		go func() {
+			select {
+			case <-idleTimer.C:
+				_ = conn.Close(websocket.StatusGoingAway, "terminal idle timeout")
+				cancelWS()
+			case <-wsCtx.Done():
+			}
+		}()
+
+		// PTY -> Browser (binary frames for raw terminal bytes).
+		outDone := make(chan struct{})
+		go func() {
+			defer close(outDone)
+			buf := make([]byte, 8192)
+			for {
+				n, rErr := execSess.Read(buf)
+				if n > 0 {
+					resetIdle()
+					if wErr := conn.Write(wsCtx, websocket.MessageBinary, buf[:n]); wErr != nil {
+						cancelWS()
+						return
+					}
+				}
+				if rErr != nil {
+					if !errors.Is(rErr, io.EOF) && wsCtx.Err() == nil {
+						msg, _ := json.Marshal(map[string]string{"type": "error", "message": rErr.Error()})
+						_ = conn.Write(wsCtx, websocket.MessageText, msg)
+					} else if wsCtx.Err() == nil {
+						msg, _ := json.Marshal(map[string]string{"type": "exit"})
+						_ = conn.Write(wsCtx, websocket.MessageText, msg)
+					}
+					_ = conn.Close(websocket.StatusNormalClosure, "process exited")
+					cancelWS()
+					return
+				}
+			}
+		}()
+
+		// Browser -> PTY (binary raw input or JSON text input/resize).
+		for {
+			msgType, data, rErr := conn.Read(wsCtx)
+			if rErr != nil {
+				cancelWS()
+				break
+			}
+			resetIdle()
+			if msgType == websocket.MessageBinary {
+				if _, wErr := execSess.Write(data); wErr != nil {
+					cancelWS()
+					break
+				}
+				continue
+			}
+			var msg execClientMsg
+			if err := json.Unmarshal(data, &msg); err != nil {
+				continue
+			}
+			switch msg.Type {
+			case "input":
+				if msg.Data != "" {
+					if _, wErr := execSess.Write([]byte(msg.Data)); wErr != nil {
+						cancelWS()
+						goto done
+					}
+				}
+			case "resize":
+				if msg.Cols > 0 && msg.Rows > 0 {
+					_ = execSess.Resize(msg.Cols, msg.Rows)
+				}
+			}
+		}
+
+	done:
+		_ = execSess.Close()
+		<-outDone
 		return nil
 	}
 }

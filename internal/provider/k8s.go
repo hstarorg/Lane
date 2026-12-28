@@ -453,6 +453,38 @@ func (e *K8sExecutor) runKubectl(ctx context.Context, stdin string, secrets map[
 	return runStreamingCmd(ctx, "", nil, stdin, secrets, onLog, "kubectl", args...)
 }
 
+func (e *K8sExecutor) OpenExec(ctx context.Context, req ExecRequest) (ExecSession, error) {
+	valid, err := ValidateExecRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	ns := normalizeK8sNamespace(valid.K8sNamespace)
+
+	// Verify the target pod belongs to this project before opening an interactive shell.
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ownerOut, err := newChildCommand(
+		checkCtx,
+		"kubectl", "get", "pod", valid.Service,
+		"-n", ns,
+		"-o", "jsonpath={.metadata.labels['lane\\.io/project']}",
+	).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("verify pod %s: %s (%w)", valid.Service, strings.TrimSpace(string(ownerOut)), err)
+	}
+	if strings.TrimSpace(string(ownerOut)) != valid.ProjectName {
+		return nil, fmt.Errorf("pod %s does not belong to project %s", valid.Service, valid.ProjectName)
+	}
+
+	args := []string{"exec", "-i", "-t", "-n", ns, valid.Service}
+	if valid.Container != "" {
+		args = append(args, "-c", valid.Container)
+	}
+	args = append(args, "--")
+	args = append(args, execShellArgs(valid.Shell)...)
+	return startPTYSession(ctx, "", nil, valid.Cols, valid.Rows, "kubectl", args...)
+}
+
 func (e *K8sExecutor) ensureNamespace(ctx context.Context, ns string, redact map[string]string, logLine func(string)) error {
 	out, err := newChildCommand(ctx, "kubectl", "get", "namespace", ns).CombinedOutput()
 	if err == nil {

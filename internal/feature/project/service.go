@@ -81,7 +81,10 @@ type Service struct {
 	streamMu      sync.Mutex
 	nextStreamID  uint64
 	activeStreams map[int64]map[uint64]context.CancelFunc
+	execSem       chan struct{}
 }
+
+const maxConcurrentServerExecs = 8
 
 func NewService(
 	database *bun.DB,
@@ -99,6 +102,7 @@ func NewService(
 		composeExec:   composeExec,
 		k8sExec:       k8sExec,
 		activeStreams: make(map[int64]map[uint64]context.CancelFunc),
+		execSem:       make(chan struct{}, maxConcurrentServerExecs),
 	}
 }
 
@@ -658,6 +662,89 @@ func (s *Service) StreamLogs(
 			}
 		}
 	}
+}
+
+type ExecOpenInput struct {
+	Service   string
+	Container string
+	Shell     string
+	Cols      uint16
+	Rows      uint16
+}
+
+// OpenExec validates project/service ownership, enforces concurrency limits, binds cancellation
+// to the owner's session (for instant kick), and opens an interactive PTY shell locally or on a remote agent.
+func (s *Service) OpenExec(
+	ctx context.Context,
+	sessionID int64,
+	projectName string,
+	in ExecOpenInput,
+) (provider.ExecSession, context.Context, func(), error) {
+	row, err := s.findActiveByName(ctx, projectName)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	targetRow, namespace, err := s.resolveRuntimeTarget(ctx, row)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if targetRow == nil {
+		return nil, nil, nil, errs.Conflict("project has no delivery target assigned")
+	}
+
+	req, err := provider.ValidateExecRequest(provider.ExecRequest{
+		ProjectName:  row.Name,
+		TargetType:   row.TargetType,
+		K8sNamespace: namespace,
+		Service:      in.Service,
+		Container:    in.Container,
+		Shell:        in.Shell,
+		Cols:         in.Cols,
+		Rows:         in.Rows,
+	})
+	if err != nil {
+		return nil, nil, nil, errs.BadRequest(err.Error())
+	}
+
+	select {
+	case s.execSem <- struct{}{}:
+	default:
+		return nil, nil, nil, errs.Conflict("too many active terminal sessions")
+	}
+
+	execCtx, cancel := context.WithCancel(ctx)
+	unreg := s.registerLogStream(sessionID, cancel)
+	var cleanOnce sync.Once
+	cleanup := func() {
+		cleanOnce.Do(func() {
+			cancel()
+			unreg()
+			<-s.execSem
+		})
+	}
+
+	var sess provider.ExecSession
+	if targetRow.Mode == db.TargetModeLocal {
+		opener, ok := s.executorFor(row.TargetType).(provider.ExecOpener)
+		if !ok {
+			cleanup()
+			return nil, nil, nil, errs.BadRequest("local executor does not support interactive shell")
+		}
+		sess, err = opener.OpenExec(execCtx, req)
+	} else {
+		cmdID := fmt.Sprintf("exec-%d-%d", row.ID, time.Now().UnixNano())
+		sess, err = provider.OpenRemoteExec(execCtx, s.hub, targetRow.ID, cmdID, req)
+	}
+	if err != nil {
+		cleanup()
+		var appErr *errs.Error
+		if errors.As(err, &appErr) {
+			return nil, nil, nil, err
+		}
+		return nil, nil, nil, errs.BadRequest(err.Error())
+	}
+
+	return sess, execCtx, cleanup, nil
 }
 
 // resolveRuntimeTarget prefers the active release's deployed target/namespace over newly edited config.

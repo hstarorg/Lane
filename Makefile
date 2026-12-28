@@ -7,14 +7,15 @@ LDFLAGS  := -s -w -X 'main.version=$(VERSION)'
 
 .DEFAULT_GOAL := help
 
-.PHONY: help deps dev dev-server dev-web dev-agent build build-web build-server build-linux test lint clean
+.PHONY: help deps dev dev-server dev-web dev-agent build build-web build-server build-linux test test-e2e lint clean
 
 help: ## 显示所有可用 Make 命令
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z0-9_-]+:.*?##/ { printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
-deps: ## 安装前后端全部依赖 (go mod tidy + pnpm install)
+deps: ## 安装前后端与测试全部依赖 (go mod tidy + pnpm install)
 	go mod tidy
 	pnpm --dir $(WEB_DIR) install
+	pnpm --dir tests/e2e install
 
 dev-server: ## 单独启动后端开发服务 (:8080；本机有 air 则热重载，否则编译直跑防孤儿进程)
 	@# shortcut: runs a static Go binary without live-reload when air is absent, install air or restart make dev after .go edits
@@ -66,6 +67,9 @@ build-linux: ## 交叉编译 Linux 单二进制产物 (amd64 & arm64)
 test: ## 运行后端竞态单测与前端 TypeScript 类型检查
 	go test -race ./...
 	pnpm --dir $(WEB_DIR) run typecheck
+
+test-e2e: build ## 编译单二进制并运行全栈 Playwright E2E 测试
+	pnpm --dir tests/e2e test
 
 lint: ## 运行前后端静态检查
 	go vet ./...

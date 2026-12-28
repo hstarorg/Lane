@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react"
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type FormEvent,
+} from "react"
 import { Link, useNavigate } from "react-router"
 import {
   ArrowLeft,
@@ -35,7 +42,12 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { getProjectSecretsApi } from "../api"
 import { useProjectStore } from "../store-context"
-import { formatTargetType, type Project, type Release } from "../types"
+import {
+  formatTargetType,
+  type Project,
+  type Release,
+  type ServiceRuntime,
+} from "../types"
 import {
   EnvSecretsPanel,
   type EnvRow,
@@ -49,6 +61,10 @@ import {
   WorkspaceTerminal,
   useProjectRuntime,
 } from "./runtime-panel"
+
+const ContainerTerminalDialog = lazy(
+  () => import("./container-terminal-dialog"),
+)
 import { ProjectStateBadge } from "./state-badge"
 import { TargetSelect } from "./target-select"
 
@@ -127,6 +143,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const [selectedService, setSelectedService] = useState<string>(ALL_SERVICES)
+  const [execTarget, setExecTarget] = useState<ServiceRuntime | null>(null)
   const [watchedDeployId, setWatchedDeployId] = useState<number | null>(null)
   const [lastAutoOpenedDeployId, setLastAutoOpenedDeployId] = useState<
     number | null
@@ -824,6 +841,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             projectState={project.state}
             selectedService={selectedService}
             onSelectServiceLogs={setSelectedService}
+            onOpenShell={(svc) => setExecTarget(svc)}
             onRefresh={() => void refreshRuntime()}
           />
 
@@ -840,6 +858,18 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           </div>
         </div>
       )}
+
+      {/* Interactive Container Shell Dialog (lazy-loaded xterm.js) */}
+      {execTarget ? (
+        <Suspense fallback={null}>
+          <ContainerTerminalDialog
+            projectName={project.name}
+            targetType={project.target_type}
+            service={execTarget}
+            onClose={() => setExecTarget(null)}
+          />
+        </Suspense>
+      ) : null}
 
       {/* Deployments & History Dialog */}
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
