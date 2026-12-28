@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -554,31 +557,73 @@ func writeProjectFiles(projectDir string, files map[string]string) error {
 	if len(files) == 0 {
 		return nil
 	}
+	root, err := os.OpenRoot(projectDir)
+	if err != nil {
+		return fmt.Errorf("open project root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
 	keys := make([]string, 0, len(files))
 	for k := range files {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 
-	absBase, err := filepath.Abs(projectDir)
-	if err != nil {
-		return fmt.Errorf("resolve project dir: %w", err)
-	}
 	for _, rel := range keys {
-		dst := filepath.Join(absBase, rel)
-		if !strings.HasPrefix(dst, absBase+string(filepath.Separator)) {
-			return fmt.Errorf("extra file path %q escapes project directory", rel)
+		slashRel := filepath.ToSlash(rel)
+		parent := path.Dir(slashRel)
+		if parent != "." {
+			var cur string
+			for _, seg := range strings.Split(parent, "/") {
+				if cur == "" {
+					cur = seg
+				} else {
+					cur += "/" + seg
+				}
+				st, statErr := root.Lstat(cur)
+				if errors.Is(statErr, os.ErrNotExist) {
+					if mkErr := root.Mkdir(cur, 0o750); mkErr != nil {
+						return fmt.Errorf("create dir %s: %w", cur, mkErr)
+					}
+					continue
+				}
+				if statErr != nil {
+					return fmt.Errorf("inspect dir %s: %w", cur, statErr)
+				}
+				if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+					return fmt.Errorf("refusing to traverse symlink or non-directory %q", cur)
+				}
+			}
 		}
-		parent := filepath.Dir(dst)
-		if err := os.MkdirAll(parent, 0o750); err != nil {
-			return fmt.Errorf("create dir for %s: %w", rel, err)
+
+		if st, statErr := root.Lstat(slashRel); statErr == nil && st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlink %q", slashRel)
 		}
-		tmp, err := writeTempFile(parent, ".lane-file-*", []byte(files[rel]))
-		if err != nil {
-			return fmt.Errorf("stage file %s: %w", rel, err)
+
+		var randBuf [8]byte
+		_, _ = rand.Read(randBuf[:])
+		tmpName := ".lane-file-" + hex.EncodeToString(randBuf[:])
+		tmpRel := tmpName
+		if parent != "." {
+			tmpRel = parent + "/" + tmpName
 		}
-		if err := os.Rename(tmp, dst); err != nil {
-			_ = os.Remove(tmp)
+
+		f, openErr := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if openErr != nil {
+			return fmt.Errorf("stage file %s: %w", rel, openErr)
+		}
+		_, writeErr := f.Write([]byte(files[rel]))
+		closeErr := f.Close()
+		if writeErr != nil {
+			_ = root.Remove(tmpRel)
+			return fmt.Errorf("write file %s: %w", rel, writeErr)
+		}
+		if closeErr != nil {
+			_ = root.Remove(tmpRel)
+			return fmt.Errorf("close file %s: %w", rel, closeErr)
+		}
+		if err := root.Rename(tmpRel, slashRel); err != nil {
+			_ = root.Remove(tmpRel)
 			return fmt.Errorf("commit file %s: %w", rel, err)
 		}
 	}

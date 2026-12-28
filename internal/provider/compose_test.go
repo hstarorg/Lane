@@ -109,6 +109,26 @@ func TestValidateAndWriteProjectFiles(t *testing.T) {
 	if err != nil || string(raw) != "port: 8080\n" {
 		t.Fatalf("unexpected written file: %q err=%v", string(raw), err)
 	}
+
+	// Symlink directory escape outside projectDir MUST be rejected.
+	outsideDir := t.TempDir()
+	if err := os.Symlink(outsideDir, filepath.Join(dir, "escape-link")); err != nil {
+		t.Fatalf("create escape symlink: %v", err)
+	}
+	if err := writeProjectFiles(dir, map[string]string{"escape-link/pwned.txt": "boom"}); err == nil {
+		t.Fatalf("expected symlink directory escape to be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(outsideDir, "pwned.txt")); !os.IsNotExist(err) {
+		t.Fatalf("file was written outside project directory through symlink")
+	}
+
+	// Intra-project symlink leaf targeting compose.yaml MUST also be rejected.
+	if err := os.Symlink("compose.yaml", filepath.Join(dir, "alias.conf")); err != nil {
+		t.Fatalf("create leaf symlink: %v", err)
+	}
+	if err := writeProjectFiles(dir, map[string]string{"alias.conf": "overwrite"}); err == nil {
+		t.Fatalf("expected symlink leaf overwrite to be rejected")
+	}
 }
 
 func TestBuildComposeLogArgsAndSystemInfo(t *testing.T) {
