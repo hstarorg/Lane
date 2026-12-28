@@ -5,15 +5,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"time"
+)
+
+const (
+	composeVerifyTimeout          = 90 * time.Second
+	composeVerifyPollInterval     = 2 * time.Second
+	composeVerifyMaxEmptyPolls    = 3
+	composeVerifyMaxRestartChecks = 5
 )
 
 type ComposeExecutor struct {
@@ -55,16 +62,30 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 		}
 		vars := mergedVars(req)
 		rendered := RenderTemplateVars(req.ManifestYAML, vars)
-		composePath := filepath.Join(dir, "compose.yaml")
-		if err := os.WriteFile(composePath, []byte(rendered), 0o600); err != nil {
-			return fmt.Errorf("write compose.yaml: %w", err)
+		tmpCompose, err := writeTempFile(dir, ".compose-*.yaml", []byte(rendered))
+		if err != nil {
+			return fmt.Errorf("stage compose.yaml: %w", err)
 		}
-		envPath := filepath.Join(dir, ".env")
-		if err := os.WriteFile(envPath, []byte(formatDotEnv(vars)), 0o600); err != nil {
-			return fmt.Errorf("write .env: %w", err)
+		defer func() { _ = os.Remove(tmpCompose) }()
+
+		tmpEnv, err := writeTempFile(dir, ".env-*", []byte(formatDotEnv(vars)))
+		if err != nil {
+			return fmt.Errorf("stage .env: %w", err)
 		}
-		logLine(fmt.Sprintf("[prepare] rendered compose.yaml and .env (mode 0600, %d env vars, %d secrets masked)", len(req.EnvVars), len(req.Secrets)))
-		return e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "config", "--quiet")
+		defer func() { _ = os.Remove(tmpEnv) }()
+
+		logLine(fmt.Sprintf("[prepare] validating compose.yaml and .env (%d env vars, %d secrets masked)...", len(req.EnvVars), len(req.Secrets)))
+		if err := e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "--env-file", tmpEnv, "-f", tmpCompose, "config", "--quiet"); err != nil {
+			return err
+		}
+		if err := os.Rename(tmpCompose, filepath.Join(dir, "compose.yaml")); err != nil {
+			return fmt.Errorf("commit compose.yaml: %w", err)
+		}
+		if err := os.Rename(tmpEnv, filepath.Join(dir, ".env")); err != nil {
+			return fmt.Errorf("commit .env: %w", err)
+		}
+		logLine("[prepare] wrote compose.yaml and .env (mode 0600)")
+		return nil
 
 	case "pull":
 		cfgDir, cleanup, err := PrepareTempDockerConfig(req.Registries)
@@ -94,8 +115,7 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 		return e.runCmd(ctx, dir, extraEnv, redact, logLine, "docker", "compose", "-p", req.ProjectName, "up", "-d", "--remove-orphans")
 
 	case "verify":
-		logLine("[verify] checking container status...")
-		return e.runCmd(ctx, dir, nil, redact, logLine, "docker", "compose", "-p", req.ProjectName, "ps")
+		return e.verifyReadiness(ctx, dir, req, redact, logLine)
 
 	default:
 		return fmt.Errorf("unknown step %q", stepKey)
@@ -279,39 +299,176 @@ func dirIfExists(dir string) string {
 }
 
 func (e *ComposeExecutor) runCmd(ctx context.Context, dir string, extraEnv []string, secrets map[string]string, onLog func(string), name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	if len(extraEnv) > 0 {
-		cmd.Env = append(os.Environ(), extraEnv...)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
+	return runStreamingCmd(ctx, dir, extraEnv, "", secrets, onLog, name, args...)
+}
 
-	var wg sync.WaitGroup
-	stream := func(r io.Reader) {
-		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for sc.Scan() {
-			onLog(RedactSecrets(sc.Text(), secrets))
+func (e *ComposeExecutor) verifyReadiness(ctx context.Context, dir string, req ReleaseRequest, redact map[string]string, logLine func(string)) error {
+	logLine("[verify] waiting for all project services to become ready...")
+	deadline := time.Now().Add(composeVerifyTimeout)
+	emptyPolls := 0
+	restartCounts := make(map[string]int)
+	lastPendingMsg := ""
+
+	for {
+		services, err := e.InspectServices(ctx, ActionRequest{
+			ProjectName: req.ProjectName,
+			TargetType:  req.TargetType,
+		})
+		if err != nil {
+			return fmt.Errorf("inspect compose containers: %w", err)
+		}
+		if len(services) == 0 {
+			emptyPolls++
+			if emptyPolls >= composeVerifyMaxEmptyPolls {
+				return errors.New("no containers found for project after apply")
+			}
+		} else {
+			emptyPolls = 0
+			ready, failed, pending := evaluateComposeReadiness(services)
+
+			// Escalate containers stuck in a restart loop so users don't wait the full timeout.
+			var stillPending []ServiceRuntime
+			for _, svc := range pending {
+				if svc.State == "restarting" {
+					restartCounts[svc.ContainerName]++
+					if restartCounts[svc.ContainerName] >= composeVerifyMaxRestartChecks {
+						failed = append(failed, svc)
+						continue
+					}
+				} else {
+					delete(restartCounts, svc.ContainerName)
+				}
+				stillPending = append(stillPending, svc)
+			}
+			pending = stillPending
+
+			if len(failed) > 0 {
+				reasons := make([]string, 0, len(failed))
+				for _, svc := range failed {
+					reasons = append(reasons, formatServiceStatus(svc))
+					e.dumpFailureLogs(ctx, dir, req.ProjectName, svc.Name, redact, logLine)
+				}
+				return fmt.Errorf("service readiness failed: %s", strings.Join(reasons, "; "))
+			}
+			if ready && len(pending) == 0 {
+				for _, svc := range services {
+					logLine("[verify] ready: " + formatServiceStatus(svc))
+				}
+				return nil
+			}
+			parts := make([]string, 0, len(pending))
+			for _, svc := range pending {
+				parts = append(parts, formatServiceStatus(svc))
+			}
+			msg := "[verify] waiting: " + strings.Join(parts, ", ")
+			if msg != lastPendingMsg {
+				logLine(msg)
+				lastPendingMsg = msg
+			}
+		}
+
+		if time.Now().After(deadline) {
+			services, _ := e.InspectServices(ctx, ActionRequest{ProjectName: req.ProjectName, TargetType: req.TargetType})
+			_, failed, pending := evaluateComposeReadiness(services)
+			problem := append(failed, pending...)
+			reasons := make([]string, 0, len(problem))
+			for _, svc := range problem {
+				reasons = append(reasons, formatServiceStatus(svc))
+				e.dumpFailureLogs(ctx, dir, req.ProjectName, svc.Name, redact, logLine)
+			}
+			if len(reasons) == 0 {
+				return errors.New("timed out waiting for project containers to start")
+			}
+			return fmt.Errorf("timed out waiting for services to become ready: %s", strings.Join(reasons, "; "))
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(composeVerifyPollInterval):
 		}
 	}
-	wg.Add(2)
-	go stream(stdout)
-	go stream(stderr)
-	wg.Wait()
-	return cmd.Wait()
+}
+
+func (e *ComposeExecutor) dumpFailureLogs(ctx context.Context, dir, projectName, serviceName string, redact map[string]string, logLine func(string)) {
+	logLine(fmt.Sprintf("[verify] tail logs for %s:", serviceName))
+	logCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	args := []string{"compose", "-p", projectName, "logs", "--tail", "40", "--no-color"}
+	if serviceName != "" {
+		args = append(args, serviceName)
+	}
+	_ = e.runCmd(logCtx, dirIfExists(dir), nil, redact, logLine, "docker", args...)
+}
+
+func evaluateComposeReadiness(services []ServiceRuntime) (ready bool, failed []ServiceRuntime, pending []ServiceRuntime) {
+	if len(services) == 0 {
+		return false, nil, nil
+	}
+	for _, svc := range services {
+		state := strings.ToLower(strings.TrimSpace(svc.State))
+		health := strings.ToLower(strings.TrimSpace(svc.Health))
+
+		if health == "unhealthy" || state == "dead" {
+			failed = append(failed, svc)
+			continue
+		}
+		if state == "exited" {
+			// Allow one-shot init/migration containers that exited cleanly with status 0.
+			if isCleanZeroExit(svc.StatusText) {
+				continue
+			}
+			failed = append(failed, svc)
+			continue
+		}
+		if state == "running" {
+			if health == "" || health == "healthy" {
+				continue
+			}
+			pending = append(pending, svc)
+			continue
+		}
+		pending = append(pending, svc)
+	}
+	return len(failed) == 0 && len(pending) == 0, failed, pending
+}
+
+func isCleanZeroExit(statusText string) bool {
+	return strings.Contains(strings.ToLower(statusText), "exited (0)")
+}
+
+func formatServiceStatus(svc ServiceRuntime) string {
+	detail := svc.State
+	if svc.Health != "" {
+		detail += "/" + svc.Health
+	}
+	if svc.StatusText != "" {
+		return fmt.Sprintf("%s (%s: %s)", svc.Name, detail, svc.StatusText)
+	}
+	return fmt.Sprintf("%s (%s)", svc.Name, detail)
+}
+
+func writeTempFile(dir, pattern string, data []byte) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }
 
 func mergedVars(req ReleaseRequest) map[string]string {
@@ -336,11 +493,57 @@ func formatDotEnv(vars map[string]string) string {
 	sort.Strings(keys)
 	var b strings.Builder
 	for _, k := range keys {
-		v := strings.ReplaceAll(vars[k], "\n", `\n`)
 		b.WriteString(k)
 		b.WriteByte('=')
-		b.WriteString(v)
+		b.WriteString(encodeDotEnvValue(vars[k]))
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func encodeDotEnvValue(v string) string {
+	if isBareDotEnvValue(v) {
+		return v
+	}
+	var b strings.Builder
+	b.Grow(len(v) + 2)
+	b.WriteByte('"')
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '$':
+			// Prevent docker compose from interpolating $VAR inside literal secret values.
+			b.WriteString(`$$`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			b.WriteByte(v[i])
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func isBareDotEnvValue(v string) bool {
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '_' || c == '.' || c == '/' || c == ':' || c == '@' || c == '+' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

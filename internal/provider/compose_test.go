@@ -1,6 +1,9 @@
 package provider
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseComposePSJSON(t *testing.T) {
 	ndjson := []byte(`
@@ -28,5 +31,55 @@ func TestParseComposePSJSON(t *testing.T) {
 	services, err = ParseComposePSJSON(arr)
 	if err != nil || len(services) != 1 || services[0].Name != "web" {
 		t.Fatalf("ParseComposePSJSON array = %+v, err=%v", services, err)
+	}
+}
+
+func TestFormatDotEnvEscaping(t *testing.T) {
+	got := formatDotEnv(map[string]string{
+		"SIMPLE":  "https://example.com:8443/v1",
+		"SPACED":  "hello world # not comment",
+		"SECRET":  `p@ss$word"slash\end`,
+		"MULTILN": "line1\nline2",
+		"EMPTY":   "",
+	})
+	want := strings.Join([]string{
+		`EMPTY=""`,
+		`MULTILN="line1\nline2"`,
+		`SECRET="p@ss$$word\"slash\\end"`,
+		`SIMPLE=https://example.com:8443/v1`,
+		`SPACED="hello world # not comment"`,
+		"",
+	}, "\n")
+	if got != want {
+		t.Fatalf("formatDotEnv mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestEvaluateComposeReadiness(t *testing.T) {
+	// Running + healthy + clean one-shot migration exit 0 => ready.
+	ready, failed, pending := evaluateComposeReadiness([]ServiceRuntime{
+		{Name: "api", State: "running", Health: "healthy", StatusText: "Up 5s (healthy)"},
+		{Name: "redis", State: "running", Health: "", StatusText: "Up 5s"},
+		{Name: "migrate", State: "exited", StatusText: "Exited (0) 2s ago"},
+	})
+	if !ready || len(failed) != 0 || len(pending) != 0 {
+		t.Fatalf("expected ready, got ready=%v failed=%+v pending=%+v", ready, failed, pending)
+	}
+
+	// Health starting => pending, not failed.
+	ready, failed, pending = evaluateComposeReadiness([]ServiceRuntime{
+		{Name: "api", State: "running", Health: "starting", StatusText: "Up 2s (health: starting)"},
+	})
+	if ready || len(failed) != 0 || len(pending) != 1 {
+		t.Fatalf("expected 1 pending, got ready=%v failed=%+v pending=%+v", ready, failed, pending)
+	}
+
+	// Unhealthy or non-zero exit => failed immediately.
+	ready, failed, pending = evaluateComposeReadiness([]ServiceRuntime{
+		{Name: "api", State: "running", Health: "unhealthy", StatusText: "Up 30s (unhealthy)"},
+		{Name: "worker", State: "exited", StatusText: "Exited (1) 1s ago"},
+	})
+	if ready || len(failed) != 2 || len(pending) != 0 {
+		t.Fatalf("expected 2 failed, got ready=%v failed=%+v pending=%+v", ready, failed, pending)
 	}
 }
