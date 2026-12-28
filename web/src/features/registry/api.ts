@@ -5,6 +5,7 @@ export interface RegistryItem {
   server: string
   username: string
   has_password: boolean
+  is_insecure: boolean
   created_at: string
   updated_at: string
 }
@@ -23,6 +24,7 @@ export async function createRegistry(input: {
   server: string
   username: string
   password: string
+  is_insecure?: boolean
 }): Promise<RegistryItem> {
   const res = await apiFetch<{ registry: RegistryItem }>("/api/v1/registries", {
     method: "POST",
@@ -37,6 +39,7 @@ export async function updateRegistry(
     server?: string
     username?: string
     password?: string
+    is_insecure?: boolean
   },
 ): Promise<RegistryItem> {
   const res = await apiFetch<{ registry: RegistryItem }>(
@@ -47,6 +50,25 @@ export async function updateRegistry(
     },
   )
   return res.registry
+}
+
+export interface RegistryTestResult {
+  ok: boolean
+  server: string
+  error?: string
+}
+
+export function testRegistry(input: {
+  id?: number
+  server?: string
+  username?: string
+  password?: string
+  is_insecure?: boolean
+}): Promise<RegistryTestResult> {
+  return apiFetch<RegistryTestResult>("/api/v1/registries/test", {
+    method: "POST",
+    body: JSON.stringify(input),
+  })
 }
 
 export function deleteRegistry(id: number): Promise<void> {
