@@ -111,10 +111,16 @@ func (h *AgentHub) SetAgentMeta(targetID int64, protocolVersion int, supportedCo
 		s.protocolVersion = protocolVersion
 	}
 	if len(supportedCommands) > 0 {
-		set := make(map[string]struct{}, len(supportedCommands))
+		const maxCmds = 64
+		const maxCmdLen = 64
+		set := make(map[string]struct{}, min(len(supportedCommands), maxCmds))
 		for _, kind := range supportedCommands {
-			if kind != "" {
-				set[kind] = struct{}{}
+			if kind == "" || len(kind) > maxCmdLen {
+				continue
+			}
+			set[kind] = struct{}{}
+			if len(set) >= maxCmds {
+				break
 			}
 		}
 		s.supportedCommands = set

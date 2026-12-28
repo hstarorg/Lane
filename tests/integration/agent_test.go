@@ -818,4 +818,25 @@ func TestRemoteAgentP2ProtocolCapabilitiesTLSAndCommands(t *testing.T) {
 	if !hub.IsOnline(targetResp.Target.ID) {
 		t.Fatalf("agent failed to connect over self-signed HTTPS with InsecureSkipVerify=true")
 	}
+
+	// 5. Server-side agent endpoint bounds: reject oversized poll (>32 KiB) and event batches (>256).
+	_, targetSecret := decodeTokenForTest(t, targetResp.Token)
+	bigPoll := doJSON(srv, http.MethodPost, "/api/v1/agent/poll", map[string]any{
+		"instance_id": "tls-node-insecure",
+		"agent_info":  map[string]string{"hostname": strings.Repeat("a", 40<<10)},
+	}, nil, map[string]string{"Authorization": "Bearer " + targetSecret})
+	if bigPoll.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized /agent/poll = %d, want 413", bigPoll.Code)
+	}
+
+	tooManyEvents := make([]provider.AgentEvent, 300)
+	for i := range tooManyEvents {
+		tooManyEvents[i] = provider.AgentEvent{CommandID: "c1", LogLine: "x"}
+	}
+	bigEvents := doJSON(srv, http.MethodPost, "/api/v1/agent/events", map[string]any{
+		"events": tooManyEvents,
+	}, nil, map[string]string{"Authorization": "Bearer " + targetSecret})
+	if bigEvents.Code != http.StatusBadRequest {
+		t.Fatalf("oversized /agent/events batch = %d, want 400", bigEvents.Code)
+	}
 }

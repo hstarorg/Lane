@@ -24,7 +24,10 @@ import (
 
 var targetNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$|^[a-z0-9]$`)
 
-const touchThrottleInterval = 30 * time.Second
+const (
+	touchThrottleInterval = 30 * time.Second
+	infoWriteMinInterval  = 5 * time.Second
+)
 
 type TargetView struct {
 	ID             int64              `json:"id"`
@@ -298,7 +301,10 @@ func (s *Service) TouchAgent(ctx context.Context, target *db.Target, info *db.Ta
 
 	s.mu.Lock()
 	prev := s.lastTouch[target.ID]
-	needWrite := target.LastSeenAt == nil || infoChanged || now.Sub(prev) >= touchThrottleInterval
+	sincePrev := now.Sub(prev)
+	needWrite := target.LastSeenAt == nil ||
+		(infoChanged && (prev.IsZero() || sincePrev >= infoWriteMinInterval)) ||
+		sincePrev >= touchThrottleInterval
 	if needWrite {
 		s.lastTouch[target.ID] = now
 	}

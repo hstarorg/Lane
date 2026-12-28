@@ -1,7 +1,10 @@
 package target
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -14,6 +17,16 @@ import (
 	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/provider"
 	"github.com/labstack/echo/v5"
+)
+
+const (
+	maxAgentPollBodyBytes       = 32 << 10 // 32 KiB
+	maxAgentEventsBodyBytes     = 1 << 20  // 1 MiB
+	maxAgentDisconnectBodyBytes = 4 << 10  // 4 KiB
+	maxAgentEventsPerBatch      = 256
+	maxAgentSupportedCommands   = 64
+	maxAgentMetaFieldLen        = 256
+	maxAgentCommandKindLen      = 64
 )
 
 type createTargetRequest struct {
@@ -173,16 +186,20 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 			return err
 		}
 		var req pollRequest
-		_ = c.Bind(&req)
+		if err := bindLimitedJSON(c, &req, maxAgentPollBodyBytes, true); err != nil {
+			return err
+		}
 		if req.Capabilities != nil && !slices.Contains(req.Capabilities, t.TargetType) {
 			return errs.BadRequest(fmt.Sprintf("agent capability mismatch: target %q requires %s", t.Name, t.TargetType))
 		}
-		if err := svc.Hub().Claim(t.ID, strings.TrimSpace(req.InstanceID)); err != nil {
+		instanceID := truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen)
+		if err := svc.Hub().Claim(t.ID, instanceID); err != nil {
 			return err
 		}
 		protoVer := req.ProtocolVersion
-		supported := req.SupportedCommands
+		supported := sanitizeSupportedCommands(req.SupportedCommands)
 		if req.AgentInfo != nil {
+			sanitizeAgentInfo(req.AgentInfo)
 			if protoVer == 0 {
 				protoVer = req.AgentInfo.ProtocolVersion
 			}
@@ -192,7 +209,7 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 			if req.AgentInfo.ProtocolVersion == 0 {
 				req.AgentInfo.ProtocolVersion = protoVer
 			}
-			if len(req.AgentInfo.SupportedCommands) == 0 && len(supported) > 0 {
+			if len(supported) > 0 {
 				req.AgentInfo.SupportedCommands = supported
 			}
 		}
@@ -224,8 +241,11 @@ func handleAgentEvents(svc *Service) echo.HandlerFunc {
 		}
 		svc.Hub().TouchLease(t.ID)
 		var req eventsRequest
-		if err := c.Bind(&req); err != nil {
-			return errs.BadRequest("invalid JSON request body")
+		if err := bindLimitedJSON(c, &req, maxAgentEventsBodyBytes, false); err != nil {
+			return err
+		}
+		if len(req.Events) > maxAgentEventsPerBatch {
+			return errs.BadRequest("too many agent events in batch")
 		}
 		canceled := false
 		for _, ev := range req.Events {
@@ -245,10 +265,72 @@ func handleAgentDisconnect(svc *Service) echo.HandlerFunc {
 			return err
 		}
 		var req disconnectRequest
-		_ = c.Bind(&req)
-		svc.Hub().DisconnectInstance(t.ID, strings.TrimSpace(req.InstanceID))
+		if err := bindLimitedJSON(c, &req, maxAgentDisconnectBodyBytes, true); err != nil {
+			return err
+		}
+		svc.Hub().DisconnectInstance(t.ID, truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen))
 		return c.NoContent(http.StatusNoContent)
 	}
+}
+
+func bindLimitedJSON(c *echo.Context, dst any, maxBytes int64, allowEmpty bool) error {
+	r := http.MaxBytesReader(c.Response(), c.Request().Body, maxBytes)
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) && allowEmpty {
+			return nil
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return &errs.Error{
+				HTTPStatus: http.StatusRequestEntityTooLarge,
+				Code:       "payload_too_large",
+				Message:    "request body too large",
+			}
+		}
+		return errs.BadRequest("invalid JSON request body")
+	}
+	return nil
+}
+
+func sanitizeAgentInfo(info *db.TargetAgentInfo) {
+	info.Hostname = truncateString(strings.TrimSpace(info.Hostname), maxAgentMetaFieldLen)
+	info.OS = truncateString(strings.TrimSpace(info.OS), maxAgentMetaFieldLen)
+	info.Arch = truncateString(strings.TrimSpace(info.Arch), maxAgentMetaFieldLen)
+	info.AgentVersion = truncateString(strings.TrimSpace(info.AgentVersion), maxAgentMetaFieldLen)
+	info.RuntimeVersion = truncateString(strings.TrimSpace(info.RuntimeVersion), maxAgentMetaFieldLen)
+	info.WorkDir = truncateString(strings.TrimSpace(info.WorkDir), maxAgentMetaFieldLen)
+	info.SupportedCommands = sanitizeSupportedCommands(info.SupportedCommands)
+}
+
+func sanitizeSupportedCommands(cmds []string) []string {
+	if len(cmds) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(cmds), maxAgentSupportedCommands))
+	seen := make(map[string]struct{}, min(len(cmds), maxAgentSupportedCommands))
+	for _, raw := range cmds {
+		kind := truncateString(strings.TrimSpace(raw), maxAgentCommandKindLen)
+		if kind == "" {
+			continue
+		}
+		if _, dup := seen[kind]; dup {
+			continue
+		}
+		seen[kind] = struct{}{}
+		out = append(out, kind)
+		if len(out) >= maxAgentSupportedCommands {
+			break
+		}
+	}
+	return out
+}
+
+func truncateString(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
 }
 
 func parseID(raw string) (int64, error) {
