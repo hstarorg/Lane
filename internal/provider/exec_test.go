@@ -142,3 +142,64 @@ func TestAgentHubSendControlCoalescesExecInput(t *testing.T) {
 		t.Fatalf("coalesced = %q, want %q", string(decoded), "ls -la\n")
 	}
 }
+
+func TestRemoteExecSessionCoalescesRapidWritesAndResizes(t *testing.T) {
+	hub := NewAgentHub()
+	hub.SetAgentMeta(9, AgentProtocolVersion, SupportedAgentCommands())
+
+	// Seed active session lease.
+	seedCtx, cancelSeed := context.WithCancel(context.Background())
+	cancelSeed()
+	_, _ = hub.Poll(seedCtx, 9, time.Millisecond)
+
+	sess, err := OpenRemoteExec(context.Background(), hub, 9, "exec-coal-1", ExecRequest{
+		ProjectName: "prj-demo",
+		TargetType:  db.TargetTypeDockerCompose,
+		Service:     "app",
+		Cols:        80,
+		Rows:        24,
+	})
+	if err != nil {
+		t.Fatalf("OpenRemoteExec: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	// Consume the initial "exec" command so the queue is empty.
+	openCmd, disconnected := hub.Poll(context.Background(), 9, time.Second)
+	if disconnected || openCmd == nil || openCmd.Kind != "exec" {
+		t.Fatalf("expected initial exec cmd, got %+v disconnected=%v", openCmd, disconnected)
+	}
+
+	// Rapid burst of single-byte writes + multiple resizes should coalesce into a single exec_input.
+	for _, ch := range []string{"e", "c", "h", "o", " ", "o", "k", "\n"} {
+		if _, err := sess.Write([]byte(ch)); err != nil {
+			t.Fatalf("Write(%q): %v", ch, err)
+		}
+	}
+	if err := sess.Resize(100, 30); err != nil {
+		t.Fatalf("Resize 1: %v", err)
+	}
+	if err := sess.Resize(120, 40); err != nil {
+		t.Fatalf("Resize 2: %v", err)
+	}
+
+	cmd, disconnected := hub.Poll(context.Background(), 9, time.Second)
+	if disconnected || cmd == nil || cmd.Kind != "exec_input" {
+		t.Fatalf("expected coalesced exec_input cmd, got %+v disconnected=%v", cmd, disconnected)
+	}
+	payload := cmd.Payload.(ExecInputPayload)
+	raw, err := base64.StdEncoding.DecodeString(payload.DataB64)
+	if err != nil {
+		t.Fatalf("decode data: %v", err)
+	}
+	if string(raw) != "echo ok\n" || payload.Cols != 120 || payload.Rows != 40 {
+		t.Fatalf("unexpected coalesced payload: data=%q cols=%d rows=%d", string(raw), payload.Cols, payload.Rows)
+	}
+
+	// Ensure no extra trailing commands were queued from the burst.
+	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancelCheck()
+	if extra, _ := hub.Poll(checkCtx, 9, 50*time.Millisecond); extra != nil {
+		t.Fatalf("expected no extra queued commands, got %+v", extra)
+	}
+}
