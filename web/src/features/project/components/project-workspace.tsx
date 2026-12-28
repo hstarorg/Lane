@@ -815,7 +815,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           ) : null}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
           <ServiceStatusStrip
             services={runtimeServices}
             loading={runtimeLoading}
@@ -823,15 +823,11 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             targetType={project.target_type}
             projectState={project.state}
             selectedService={selectedService}
-            onSelectServiceLogs={(filterKey) => {
-              setSelectedService((cur) =>
-                cur === filterKey ? ALL_SERVICES : filterKey,
-              )
-            }}
+            onSelectServiceLogs={setSelectedService}
             onRefresh={() => void refreshRuntime()}
           />
 
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
             <WorkspaceTerminal
               projectName={project.name}
               projectState={project.state}
@@ -839,6 +835,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               services={runtimeServices}
               selectedService={selectedService}
               onSelectedServiceChange={setSelectedService}
+              hideServiceSelectOnDesktop
             />
           </div>
         </div>
