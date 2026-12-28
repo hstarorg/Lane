@@ -59,18 +59,20 @@ export default defineConfig({
           { text: '安全与反代', link: '/guide/security' },
           { text: '配置参考', link: '/guide/configuration' },
         ],
-        sidebar: [
-          {
-            text: '使用指南',
-            items: [
-              { text: '快速开始', link: '/guide/quick-start' },
-              { text: '接入远程 Agent', link: '/guide/remote-agent' },
-              { text: '私有镜像仓库', link: '/guide/registries' },
-              { text: '安全与反向代理', link: '/guide/security' },
-              { text: '环境变量与配置', link: '/guide/configuration' },
-            ],
-          },
-        ],
+        sidebar: {
+          '/guide/': [
+            {
+              text: '使用指南',
+              items: [
+                { text: '快速开始', link: '/guide/quick-start' },
+                { text: '接入远程 Agent', link: '/guide/remote-agent' },
+                { text: '私有镜像仓库', link: '/guide/registries' },
+                { text: '安全与反向代理', link: '/guide/security' },
+                { text: '环境变量与配置', link: '/guide/configuration' },
+              ],
+            },
+          ],
+        },
         outline: { label: '本页目录', level: [2, 3] },
         docFooter: { prev: '上一篇', next: '下一篇' },
         lastUpdated: { text: '最后更新于' },
@@ -102,18 +104,20 @@ export default defineConfig({
           { text: 'Security & Proxy', link: '/en/guide/security' },
           { text: 'Configuration', link: '/en/guide/configuration' },
         ],
-        sidebar: [
-          {
-            text: 'Guide',
-            items: [
-              { text: 'Quick Start', link: '/en/guide/quick-start' },
-              { text: 'Remote Agent', link: '/en/guide/remote-agent' },
-              { text: 'Private Registries', link: '/en/guide/registries' },
-              { text: 'Security & Reverse Proxy', link: '/en/guide/security' },
-              { text: 'Configuration', link: '/en/guide/configuration' },
-            ],
-          },
-        ],
+        sidebar: {
+          '/en/guide/': [
+            {
+              text: 'Guide',
+              items: [
+                { text: 'Quick Start', link: '/en/guide/quick-start' },
+                { text: 'Remote Agent', link: '/en/guide/remote-agent' },
+                { text: 'Private Registries', link: '/en/guide/registries' },
+                { text: 'Security & Reverse Proxy', link: '/en/guide/security' },
+                { text: 'Configuration', link: '/en/guide/configuration' },
+              ],
+            },
+          ],
+        },
         outline: { label: 'On this page', level: [2, 3] },
         editLink: {
           pattern: `${GITHUB_URL}/edit/main/site/:path`,

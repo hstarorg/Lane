@@ -16,25 +16,37 @@
   --vp-c-bg: #ffffff;
   --vp-c-bg-alt: #f7f8fa;
   --vp-c-bg-soft: #f3f4f7;
-  --vp-c-text-1: #14171f;
-  --vp-c-text-2: #525968;
-  --vp-c-text-3: #7b8394;
+  --vp-c-text-1: #11141b;
+  --vp-c-text-2: #4e5665;
+  --vp-c-text-3: #767f90;
   --vp-c-divider: #e4e7ee;
   --vp-c-border: #dce0e8;
 
-  --lane-ink: #14171f;
-  --lane-muted: #525968;
-  --lane-subtle: #7b8394;
-  --lane-surface: #f7f8fa;
-  --lane-surface-strong: #eef0f5;
-  --lane-border: #e4e7ee;
+  --lane-ink: #11141b;
+  --lane-muted: #4e5665;
+  --lane-subtle: #767f90;
+  --lane-surface: #f7f8fb;
+  --lane-surface-elevated: #ffffff;
+  --lane-border: #e3e7ef;
+  --lane-border-strong: #cfd6e3;
+  --lane-grid-line: rgba(17, 20, 27, 0.055);
   --lane-accent: #0d9488;
+  --lane-accent-strong: #0f766e;
   --lane-accent-soft: rgba(13, 148, 136, 0.09);
-  --lane-btn-bg: #14171f;
+  --lane-accent-glow: rgba(20, 184, 166, 0.14);
+  --lane-btn-bg: #11141b;
   --lane-btn-fg: #ffffff;
-  --lane-code-bg: #12151c;
-  --lane-code-fg: #edf0f7;
-  --lane-code-muted: #8b95a8;
+  --lane-code-bg: #10131a;
+  --lane-code-bar: #161b24;
+  --lane-code-fg: #edf1f8;
+  --lane-code-muted: #8691a6;
+  --lane-shadow-lg:
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 12px 32px -8px rgba(15, 23, 42, 0.10),
+    0 28px 64px -16px rgba(15, 23, 42, 0.10);
+  --lane-shadow-sm:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 12px -4px rgba(15, 23, 42, 0.06);
 }
 
 .dark {
@@ -43,37 +55,52 @@
   --vp-c-brand-3: #0d9488;
   --vp-c-brand-soft: rgba(20, 184, 166, 0.14);
 
-  --vp-c-bg: #0f1218;
-  --vp-c-bg-alt: #141821;
-  --vp-c-bg-soft: #181d27;
-  --vp-c-text-1: #f1f3f8;
-  --vp-c-text-2: #9ba3b4;
-  --vp-c-text-3: #6c7486;
-  --vp-c-divider: rgba(241, 243, 248, 0.10);
-  --vp-c-border: rgba(241, 243, 248, 0.13);
+  --vp-c-bg: #0b0e14;
+  --vp-c-bg-alt: #10141d;
+  --vp-c-bg-soft: #151a25;
+  --vp-c-text-1: #f2f4f8;
+  --vp-c-text-2: #9aa3b5;
+  --vp-c-text-3: #6c7588;
+  --vp-c-divider: rgba(242, 244, 248, 0.09);
+  --vp-c-border: rgba(242, 244, 248, 0.12);
 
-  --lane-ink: #f1f3f8;
-  --lane-muted: #9ba3b4;
-  --lane-subtle: #6c7486;
-  --lane-surface: #151923;
-  --lane-surface-strong: #1b212e;
-  --lane-border: rgba(241, 243, 248, 0.10);
+  --lane-ink: #f2f4f8;
+  --lane-muted: #9aa3b5;
+  --lane-subtle: #6c7588;
+  --lane-surface: #111620;
+  --lane-surface-elevated: #151b27;
+  --lane-border: rgba(242, 244, 248, 0.10);
+  --lane-border-strong: rgba(242, 244, 248, 0.18);
+  --lane-grid-line: rgba(242, 244, 248, 0.055);
   --lane-accent: #2dd4bf;
-  --lane-accent-soft: rgba(45, 212, 191, 0.10);
-  --lane-btn-bg: #f1f3f8;
-  --lane-btn-fg: #0f1218;
-  --lane-code-bg: #0a0c11;
-  --lane-code-fg: #edf0f7;
-  --lane-code-muted: #7e889b;
+  --lane-accent-strong: #14b8a6;
+  --lane-accent-soft: rgba(45, 212, 191, 0.11);
+  --lane-accent-glow: rgba(20, 184, 166, 0.16);
+  --lane-btn-bg: #f2f4f8;
+  --lane-btn-fg: #0b0e14;
+  --lane-code-bg: #080a0f;
+  --lane-code-bar: #10141e;
+  --lane-code-fg: #edf1f8;
+  --lane-code-muted: #7c879c;
+  --lane-shadow-lg:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 20px 56px -12px rgba(0, 0, 0, 0.65);
+  --lane-shadow-sm:
+    0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 8px 24px -8px rgba(0, 0, 0, 0.45);
+}
+
+.VPNavBar {
+  backdrop-filter: blur(12px);
 }
 
 .VPNavBar .title {
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font-weight: 650;
+  letter-spacing: -0.025em;
 }
 
 .vp-doc h1,
 .vp-doc h2,
 .vp-doc h3 {
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
