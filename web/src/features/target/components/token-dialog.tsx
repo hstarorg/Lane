@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
 import { Check, Copy, KeyRound, ShieldAlert, Terminal } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -30,6 +31,7 @@ export function TokenDialog({
   onClose,
   onRequestReset,
 }: TokenDialogProps) {
+  const { t } = useTranslation()
   const hasToken = Boolean(issued?.token)
   const decoded = useMemo(
     () => (issued?.token ? decodeAgentToken(issued.token) : null),
@@ -61,10 +63,10 @@ export function TokenDialog({
 
   const title =
     issued?.reason === "reset"
-      ? `New agent secret for ${issued.targetName}`
+      ? t("targets.tokenTitleReset", { name: issued.targetName })
       : issued?.reason === "view"
-        ? `Install command for ${issued.targetName}`
-        : `Connect ${issued?.targetName ?? "target"}`
+        ? t("targets.tokenTitleView", { name: issued.targetName })
+        : t("targets.tokenTitleCreate", { name: issued?.targetName ?? "target" })
 
   return (
     <Dialog open={issued !== null} onOpenChange={(open) => !open && onClose()}>
@@ -72,29 +74,22 @@ export function TokenDialog({
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            Run this command on the remote{" "}
             {issued?.targetType === "kubernetes"
-              ? "Kubernetes cluster"
-              : "Docker host"}
-            . The agent polls Lane over outbound HTTP/HTTPS with zero inbound
-            ports required.
+              ? t("targets.tokenDescK8s")
+              : t("targets.tokenDescDocker")}
           </DialogDescription>
         </DialogHeader>
 
         {!hasToken ? (
           <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-sm text-amber-800 dark:text-amber-200">
             <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-            <span>
-              This target was created before encrypted token storage was
-              enabled, so its previous secret cannot be displayed. Reset the
-              secret to generate a new retrievable install command.
-            </span>
+            <span>{t("targets.tokenUnavailable")}</span>
           </div>
         ) : (
           <div className="min-w-0 space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="issued-server-url">
-                Control plane URL embedded in token
+                {t("targets.controlPlaneUrl")}
               </Label>
               <Input
                 id="issued-server-url"
@@ -104,13 +99,13 @@ export function TokenDialog({
                 className="h-9 font-mono text-sm"
               />
               <p className="text-xs text-muted-foreground">
-                Make sure the remote node can reach this HTTP or HTTPS address.
+                {t("targets.controlPlaneUrlHint")}
               </p>
             </div>
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <Label>Agent token</Label>
+                <Label>{t("targets.agentToken")}</Label>
                 <Button
                   type="button"
                   variant="ghost"
@@ -120,12 +115,12 @@ export function TokenDialog({
                   {copiedField === "token" ? (
                     <>
                       <Check className="size-3.5" />
-                      Copied
+                      {t("common.copied")}
                     </>
                   ) : (
                     <>
                       <Copy className="size-3.5" />
-                      Copy token
+                      {t("targets.copyToken")}
                     </>
                   )}
                 </Button>
@@ -135,14 +130,14 @@ export function TokenDialog({
               </div>
             </div>
 
-            <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-zinc-950 text-zinc-100">
-              <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/90 px-4 py-2">
+            <div className="min-w-0 overflow-hidden rounded-xl border border-border bg-[#111318] text-zinc-100">
+              <div className="flex items-center justify-between border-b border-white/[0.07] bg-[#171a22] px-4 py-2">
                 <div className="flex items-center gap-2 text-sm text-zinc-300">
                   <Terminal className="size-4 text-zinc-500" />
                   <span>
                     {issued?.targetType === "kubernetes"
-                      ? "Kubernetes install manifest"
-                      : "Docker host install command"}
+                      ? t("targets.k8sInstallManifest")
+                      : t("targets.dockerInstallCmd")}
                   </span>
                 </div>
                 <Button
@@ -155,12 +150,12 @@ export function TokenDialog({
                   {copiedField === "command" ? (
                     <>
                       <Check className="size-3.5" />
-                      Copied
+                      {t("common.copied")}
                     </>
                   ) : (
                     <>
                       <Copy className="size-3.5" />
-                      Copy command
+                      {t("targets.copyCommand")}
                     </>
                   )}
                 </Button>
@@ -180,13 +175,13 @@ export function TokenDialog({
               onClick={onRequestReset}
             >
               <KeyRound className="size-3.5" />
-              Reset secret
+              {t("targets.resetSecret")}
             </Button>
           ) : (
             <span />
           )}
           <Button type="button" onClick={onClose}>
-            Done
+            {t("common.done")}
           </Button>
         </DialogFooter>
       </DialogContent>

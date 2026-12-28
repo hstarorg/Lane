@@ -2,6 +2,8 @@ import { useState } from "react"
 import { NavLink, Outlet, useLoaderData, useNavigate } from "react-router"
 import { ChevronDown, Layers, LogOut, Server, Settings } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
+import { LanguageToggle } from "@/components/language-toggle"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
 import {
@@ -23,6 +25,7 @@ function AppHeader({
   username: string
   version?: string
 }) {
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const { targets } = useProjectStore()
   const [signingOut, setSigningOut] = useState(false)
@@ -67,7 +70,7 @@ function AppHeader({
             ) : null}
           </div>
 
-          <nav aria-label="Primary" className="flex items-center gap-1">
+          <nav aria-label={t("nav.primary")} className="flex items-center gap-1">
             <NavLink
               to="/projects"
               className={({ isActive }) =>
@@ -80,33 +83,42 @@ function AppHeader({
               }
             >
               <Layers className="size-4" />
-              <span>Projects</span>
+              <span>{t("nav.projects")}</span>
             </NavLink>
           </nav>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <NavLink to="/targets" title="Targets" className={utilityLinkClass}>
+          <NavLink
+            to="/targets"
+            title={t("nav.targets")}
+            className={utilityLinkClass}
+          >
             <Server className="size-3.5" />
-            <span className="hidden sm:inline">Targets</span>
+            <span className="hidden sm:inline">{t("nav.targets")}</span>
             <span className="hidden font-mono text-[11px] text-muted-foreground/75 md:inline">
               {onlineCount}/{targets.length}
             </span>
             {hasOffline ? (
               <span
-                aria-label="Offline target"
+                aria-label={t("nav.offlineTarget")}
                 className="size-1.5 rounded-full bg-destructive"
               />
             ) : null}
           </NavLink>
 
-          <NavLink to="/settings" title="Settings" className={utilityLinkClass}>
+          <NavLink
+            to="/settings"
+            title={t("nav.settings")}
+            className={utilityLinkClass}
+          >
             <Settings className="size-3.5" />
-            <span className="hidden sm:inline">Settings</span>
+            <span className="hidden sm:inline">{t("nav.settings")}</span>
           </NavLink>
 
           <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
 
+          <LanguageToggle />
           <ThemeToggle />
 
           <DropdownMenu>
@@ -129,7 +141,7 @@ function AppHeader({
                 onClick={handleSignOut}
               >
                 <LogOut className="size-4" />
-                Sign out
+                {t("nav.signOut")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

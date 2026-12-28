@@ -1,4 +1,6 @@
 import type { ReactNode } from "react"
+import { useTranslation } from "react-i18next"
+import { LanguageToggle } from "@/components/language-toggle"
 import type { SystemInfo } from "../api"
 
 interface AuthShellProps {
@@ -42,22 +44,15 @@ export function LaneMark({ className = "size-6" }: { className?: string }) {
   )
 }
 
-const RAIL_NODES = [
-  {
-    name: "Project",
-    detail: "Single compose.yaml or Kubernetes manifest",
-  },
-  {
-    name: "Deploy",
-    detail: "One-click deployment with live logs and rollback history",
-  },
-  {
-    name: "Target",
-    detail: "Built-in local runtime or outbound HTTP agent",
-  },
-] as const
-
 export function AuthShell({ mode, info, children }: AuthShellProps) {
+  const { t } = useTranslation()
+
+  const railNodes = [
+    { name: t("auth.rail.project"), detail: t("auth.rail.projectDetail") },
+    { name: t("auth.rail.deploy"), detail: t("auth.rail.deployDetail") },
+    { name: t("auth.rail.target"), detail: t("auth.rail.targetDetail") },
+  ]
+
   return (
     <div className="grid min-h-svh bg-background text-foreground lg:grid-cols-[minmax(0,1fr)_minmax(0,460px)]">
       <aside className="relative hidden flex-col justify-between overflow-hidden bg-muted/40 p-10 lg:flex xl:p-14">
@@ -80,13 +75,11 @@ export function AuthShell({ mode, info, children }: AuthShellProps) {
           <div className="space-y-2.5">
             <h2 className="text-2xl leading-snug font-semibold tracking-tight text-foreground">
               {mode === "setup"
-                ? "Prepare this server for its first deployment."
-                : "Deploy projects to Docker Compose and Kubernetes."}
+                ? t("auth.setupHeadline")
+                : t("auth.loginHeadline")}
             </h2>
             <p className="text-sm leading-relaxed text-muted-foreground">
-              {mode === "setup"
-                ? "Lane is a single-owner control plane. Create your administrator credentials now; once saved, the setup route is permanently closed."
-                : "One control plane for local runtimes and outbound agent targets, with database-backed sessions you can revoke immediately."}
+              {mode === "setup" ? t("auth.setupIntro") : t("auth.loginIntro")}
             </p>
           </div>
 
@@ -95,8 +88,8 @@ export function AuthShell({ mode, info, children }: AuthShellProps) {
               aria-hidden="true"
               className="absolute top-2 bottom-2 left-[5px] w-px bg-border"
             />
-            {RAIL_NODES.map((node, idx) => (
-              <li key={node.name} className="relative">
+            {railNodes.map((node, idx) => (
+              <li key={idx} className="relative">
                 <span
                   aria-hidden="true"
                   className={
@@ -117,35 +110,38 @@ export function AuthShell({ mode, info, children }: AuthShellProps) {
         </div>
 
         <div className="relative flex items-center justify-between border-t border-border/70 pt-4 text-xs text-muted-foreground">
-          <span>Self-hosted deployment control plane</span>
-          {info?.version ? (
+          <span>{t("auth.tagline")}</span>
+          {mode === "setup" && info?.version ? (
             <span className="font-mono text-foreground/75">{info.version}</span>
           ) : null}
         </div>
       </aside>
 
       <main className="flex flex-col justify-between bg-background px-6 py-8 sm:px-10 lg:border-l lg:border-border lg:px-12">
-        <div className="flex items-center justify-between lg:hidden">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 lg:invisible">
             <LaneMark className="size-6" />
             <span className="text-sm font-semibold tracking-tight">Lane</span>
           </div>
-          {info?.version ? (
-            <span className="font-mono text-xs text-muted-foreground">
-              {info.version}
-            </span>
-          ) : null}
+          <div className="flex items-center gap-2">
+            {mode === "setup" && info?.version ? (
+              <span className="font-mono text-xs text-muted-foreground lg:hidden">
+                {info.version}
+              </span>
+            ) : null}
+            <LanguageToggle />
+          </div>
         </div>
 
         <div className="mx-auto my-auto w-full max-w-[340px] py-10">
           {children}
         </div>
 
-        <p className="mx-auto w-full max-w-[340px] text-xs text-muted-foreground">
-          {mode === "setup"
-            ? "Credentials are hashed locally with Argon2id."
-            : "Sessions use HttpOnly cookies stored in your Lane database."}
-        </p>
+        {mode === "setup" ? (
+          <p className="mx-auto w-full max-w-[340px] text-xs text-muted-foreground">
+            {t("auth.setupFootnote")}
+          </p>
+        ) : null}
       </main>
     </div>
   )

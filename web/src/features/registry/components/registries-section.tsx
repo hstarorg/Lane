@@ -12,6 +12,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -54,6 +55,7 @@ function displayServerName(server: string): { title: string; raw?: string } {
 }
 
 export function RegistriesSection() {
+  const { t } = useTranslation()
   const [items, setItems] = useState<RegistryItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -84,11 +86,7 @@ export function RegistriesSection() {
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === "AbortError") return
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Failed to load container registries.",
-        )
+        setError(err instanceof Error ? err.message : t("registries.errLoad"))
       })
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -96,7 +94,7 @@ export function RegistriesSection() {
         }
       })
     return () => controller.abort()
-  }, [])
+  }, [t])
 
   function openCreate() {
     setEditingItem(null)
@@ -139,17 +137,15 @@ export function RegistriesSection() {
     const cleanServer = server.trim()
     const cleanUser = username.trim()
     if (!cleanServer) {
-      setFormError(
-        "Registry server is required (e.g. docker.io, ghcr.io, or your private host).",
-      )
+      setFormError(t("registries.errServerRequired"))
       return
     }
     if (!cleanUser) {
-      setFormError("Username is required.")
+      setFormError(t("registries.errUsernameRequired"))
       return
     }
     if (editingItem === null && !password) {
-      setFormError("Password or access token is required.")
+      setFormError(t("registries.errPasswordRequired"))
       return
     }
 
@@ -164,16 +160,16 @@ export function RegistriesSection() {
       })
       if (res.ok) {
         setTestSuccess(
-          `Connected to ${displayServerName(res.server).title} successfully.`,
+          t("registries.connectedSuccess", {
+            name: displayServerName(res.server).title,
+          }),
         )
       } else {
-        setFormError(res.error || "Registry authentication failed.")
+        setFormError(res.error || t("registries.errAuthFailed"))
       }
     } catch (err) {
       setFormError(
-        err instanceof Error
-          ? err.message
-          : "Failed to test registry credentials.",
+        err instanceof Error ? err.message : t("registries.errTestFailed"),
       )
     } finally {
       setTestingForm(false)
@@ -188,15 +184,13 @@ export function RegistriesSection() {
       const res = await testRegistry({ id: item.id })
       const name = displayServerName(res.server || item.server).title
       if (res.ok) {
-        setNotice(`Connected to ${name} successfully.`)
+        setNotice(t("registries.connectedSuccess", { name }))
       } else {
-        setError(`${name}: ${res.error || "Authentication failed."}`)
+        setError(`${name}: ${res.error || t("registries.errAuthFailed")}`)
       }
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Failed to test registry credentials.",
+        err instanceof Error ? err.message : t("registries.errTestFailed"),
       )
     } finally {
       setTestingRowId(null)
@@ -211,17 +205,15 @@ export function RegistriesSection() {
     const cleanServer = server.trim()
     const cleanUser = username.trim()
     if (!cleanServer) {
-      setFormError(
-        "Registry server is required (e.g. docker.io, ghcr.io, or your private host).",
-      )
+      setFormError(t("registries.errServerRequired"))
       return
     }
     if (!cleanUser) {
-      setFormError("Username is required.")
+      setFormError(t("registries.errUsernameRequired"))
       return
     }
     if (editingItem === null && !password) {
-      setFormError("Password or access token is required.")
+      setFormError(t("registries.errPasswordRequired"))
       return
     }
 
@@ -238,7 +230,9 @@ export function RegistriesSection() {
           [...prev, created].sort((a, b) => a.server.localeCompare(b.server)),
         )
         setNotice(
-          `Saved credentials for ${displayServerName(created.server).title}.`,
+          t("registries.savedSuccess", {
+            name: displayServerName(created.server).title,
+          }),
         )
       } else {
         const updated = await updateRegistry(editingItem.id, {
@@ -253,15 +247,15 @@ export function RegistriesSection() {
             .sort((a, b) => a.server.localeCompare(b.server)),
         )
         setNotice(
-          `Updated credentials for ${displayServerName(updated.server).title}.`,
+          t("registries.updatedSuccess", {
+            name: displayServerName(updated.server).title,
+          }),
         )
       }
       setDialogOpen(false)
     } catch (err) {
       setFormError(
-        err instanceof Error
-          ? err.message
-          : "Failed to save registry credentials.",
+        err instanceof Error ? err.message : t("registries.errSaveFailed"),
       )
     } finally {
       setSaving(false)
@@ -277,14 +271,14 @@ export function RegistriesSection() {
       await deleteRegistry(deleteTarget.id)
       setItems((prev) => prev.filter((it) => it.id !== deleteTarget.id))
       setNotice(
-        `Removed credentials for ${displayServerName(deleteTarget.server).title}.`,
+        t("registries.removedSuccess", {
+          name: displayServerName(deleteTarget.server).title,
+        }),
       )
       setDeleteTarget(null)
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : "Failed to delete registry credentials.",
+        err instanceof Error ? err.message : t("registries.errDeleteFailed"),
       )
       setDeleteTarget(null)
     } finally {
@@ -298,176 +292,170 @@ export function RegistriesSection() {
     <section className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
-          <h2 className="text-base font-semibold">Container registries</h2>
+          <h2 className="text-base font-semibold">{t("registries.title")}</h2>
           <p className="text-xs text-muted-foreground">
-            Encrypted globally and injected on deploy for both local and remote
-            agents. Compose merges with host{" "}
-            <code className="font-mono">~/.docker/config.json</code> (Lane
-            entries take priority); Kubernetes syncs Secret{" "}
+            {t("registries.descBefore")}{" "}
+            <code className="font-mono">~/.docker/config.json</code>{" "}
+            {t("registries.descMiddle")}{" "}
             <code className="font-mono">lane-registry-auth</code>.
           </p>
         </div>
         {loading || items.length > 0 ? (
           <Button type="button" size="sm" onClick={openCreate}>
             <Plus className="size-3.5" />
-            Add registry
+            {t("registries.addRegistry")}
           </Button>
         ) : null}
       </div>
-          {notice ? (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-3 rounded-lg border border-teal-600/20 bg-teal-600/10 px-4 py-2 text-sm text-teal-800 dark:text-teal-200"
-            >
-              <div className="flex items-center gap-2">
-                <Check className="size-4 shrink-0" />
-                <span>{notice}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNotice(null)}
-                className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
-              >
-                Dismiss
-              </button>
-            </div>
-          ) : null}
+      {notice ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-lg border border-teal-600/20 bg-teal-600/10 px-4 py-2 text-sm text-teal-800 dark:text-teal-200"
+        >
+          <div className="flex items-center gap-2">
+            <Check className="size-4 shrink-0" />
+            <span>{notice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
+          >
+            {t("common.dismiss")}
+          </button>
+        </div>
+      ) : null}
 
-          {error ? (
-            <div
-              role="alert"
-              className="rounded-lg border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive"
-            >
-              {error}
-            </div>
-          ) : null}
+      {error ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/30 bg-destructive/5 px-3.5 py-2.5 text-sm text-destructive"
+        >
+          {error}
+        </div>
+      ) : null}
 
-          {loading ? (
-            <div className="flex items-center gap-2 border-y border-border py-6 text-sm text-muted-foreground">
-              <LoaderCircle className="size-4 animate-spin" />
-              Loading registries...
-            </div>
-          ) : items.length === 0 ? (
-            <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border bg-muted/15 px-5 py-6">
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">
-                  No private registries configured
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  Public images and any mounted host Docker credentials work
-                  automatically. Add credentials here to pull private images
-                  across local and remote agents.
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="sm"
-                onClick={openCreate}
+      {loading ? (
+        <div className="flex items-center gap-2 border-y border-border py-6 text-sm text-muted-foreground">
+          <LoaderCircle className="size-4 animate-spin" />
+          {t("registries.loading")}
+        </div>
+      ) : items.length === 0 ? (
+        <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border bg-muted/15 px-5 py-6">
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">
+              {t("registries.emptyTitle")}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {t("registries.emptyDesc")}
+            </p>
+          </div>
+          <Button type="button" size="sm" onClick={openCreate}>
+            <Plus className="size-3.5" />
+            {t("registries.addRegistry")}
+          </Button>
+        </div>
+      ) : (
+        <ul className="divide-y divide-border rounded-xl border border-border bg-background">
+          {items.map((item) => {
+            const display = displayServerName(item.server)
+            return (
+              <li
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm"
               >
-                <Plus className="size-3.5" />
-                Add registry
-              </Button>
-            </div>
-          ) : (
-            <ul className="divide-y divide-border rounded-xl border border-border bg-background">
-              {items.map((item) => {
-                const display = displayServerName(item.server)
-                return (
-                  <li
-                    key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-sm"
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Package className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="font-mono font-medium text-foreground">
+                      {display.title}
+                    </span>
+                    {display.raw ? (
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {display.raw}
+                      </span>
+                    ) : null}
+                    {item.has_password ? (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
+                        <Lock className="size-2.5" />
+                        {t("registries.encrypted")}
+                      </span>
+                    ) : null}
+                    {item.is_insecure ? (
+                      <span className="inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300">
+                        {t("registries.insecureBadge")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="pl-6 text-xs text-muted-foreground">
+                    {t("registries.usernamePrefix")}{" "}
+                    <span className="font-mono text-foreground/80">
+                      {item.username}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={testingRowId !== null}
+                    onClick={() => void handleTestRow(item)}
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Package className="size-4 shrink-0 text-muted-foreground" />
-                        <span className="font-mono font-medium text-foreground">
-                          {display.title}
-                        </span>
-                        {display.raw ? (
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {display.raw}
-                          </span>
-                        ) : null}
-                        {item.has_password ? (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
-                            <Lock className="size-2.5" />
-                            Encrypted
-                          </span>
-                        ) : null}
-                        {item.is_insecure ? (
-                          <span className="inline-flex items-center rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300">
-                            HTTP / Insecure TLS
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="pl-6 text-xs text-muted-foreground">
-                        Username:{" "}
-                        <span className="font-mono text-foreground/80">
-                          {item.username}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={testingRowId !== null}
-                        onClick={() => void handleTestRow(item)}
-                      >
-                        {testingRowId === item.id ? (
-                          <LoaderCircle className="size-3.5 animate-spin" />
-                        ) : (
-                          <PlugZap className="size-3.5" />
-                        )}
-                        {testingRowId === item.id ? "Testing..." : "Test"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={testingRowId === item.id}
-                        onClick={() => openEdit(item)}
-                      >
-                        <Pencil className="size-3.5" />
-                        Edit
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={testingRowId === item.id}
-                        onClick={() => setDeleteTarget(item)}
-                        className="text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 className="size-3.5" />
-                        Remove
-                      </Button>
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
+                    {testingRowId === item.id ? (
+                      <LoaderCircle className="size-3.5 animate-spin" />
+                    ) : (
+                      <PlugZap className="size-3.5" />
+                    )}
+                    {testingRowId === item.id
+                      ? t("registries.testing")
+                      : t("registries.test")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={testingRowId === item.id}
+                    onClick={() => openEdit(item)}
+                  >
+                    <Pencil className="size-3.5" />
+                    {t("common.edit")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={testingRowId === item.id}
+                    onClick={() => setDeleteTarget(item)}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    {t("common.remove")}
+                  </Button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      )}
 
       <Dialog open={dialogOpen} onOpenChange={handleDialogOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
               {editingItem === null
-                ? "Add container registry"
-                : "Edit container registry"}
+                ? t("registries.dialogAddTitle")
+                : t("registries.dialogEditTitle")}
             </DialogTitle>
-            <DialogDescription>
-              Credentials are encrypted at rest and injected automatically
-              during image pulls on local and remote targets.
-            </DialogDescription>
+            <DialogDescription>{t("registries.dialogDesc")}</DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div className="space-y-2">
-              <Label htmlFor="registry-server">Registry server</Label>
+              <Label htmlFor="registry-server">
+                {t("registries.serverLabel")}
+              </Label>
               <div className="flex flex-wrap gap-1.5">
                 {REGISTRY_PRESETS.map((preset) => {
                   const active =
@@ -498,7 +486,7 @@ export function RegistriesSection() {
               <Input
                 id="registry-server"
                 type="text"
-                placeholder="ghcr.io or registry.example.com"
+                placeholder={t("registries.serverPlaceholder")}
                 value={server}
                 onChange={(e) => {
                   setServer(e.target.value)
@@ -509,19 +497,21 @@ export function RegistriesSection() {
                 className="h-9 font-mono text-sm"
               />
               <p className="text-xs text-muted-foreground">
-                Enter the registry hostname (use{" "}
-                <span className="font-mono text-foreground">docker.io</span> for
-                Docker Hub).
+                {t("registries.serverHintBefore")}{" "}
+                <span className="font-mono text-foreground">docker.io</span>{" "}
+                {t("registries.serverHintAfter")}
               </p>
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="registry-username">Username</Label>
+              <Label htmlFor="registry-username">
+                {t("registries.usernameLabel")}
+              </Label>
               <Input
                 id="registry-username"
                 type="text"
                 autoComplete="off"
-                placeholder="robot-user or account name"
+                placeholder={t("registries.usernamePlaceholder")}
                 value={username}
                 onChange={(e) => {
                   setUsername(e.target.value)
@@ -534,11 +524,11 @@ export function RegistriesSection() {
 
             <div className="space-y-1.5">
               <Label htmlFor="registry-password">
-                Password / Access token
+                {t("registries.passwordLabel")}
                 {editingItem !== null ? (
                   <span className="font-normal text-muted-foreground">
                     {" "}
-                    (optional)
+                    ({t("common.optional")})
                   </span>
                 ) : null}
               </Label>
@@ -549,8 +539,8 @@ export function RegistriesSection() {
                   autoComplete="new-password"
                   placeholder={
                     editingItem === null
-                      ? "Personal access token or password"
-                      : "Leave blank to keep existing password"
+                      ? t("registries.passwordPlaceholderNew")
+                      : t("registries.passwordPlaceholderEdit")
                   }
                   value={password}
                   onChange={(e) => {
@@ -563,7 +553,11 @@ export function RegistriesSection() {
                 <button
                   type="button"
                   onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-label={
+                    showPassword
+                      ? t("auth.hidePassword")
+                      : t("auth.showPassword")
+                  }
                   className="absolute inset-y-0 right-0 flex items-center px-2.5 text-muted-foreground hover:text-foreground"
                 >
                   {showPassword ? (
@@ -591,11 +585,10 @@ export function RegistriesSection() {
                   htmlFor="registry-insecure"
                   className="cursor-pointer font-normal"
                 >
-                  Allow insecure HTTP / self-signed TLS
+                  {t("registries.insecureLabel")}
                 </Label>
                 <p className="text-xs text-muted-foreground">
-                  Allows plain HTTP and self-signed certificates when testing
-                  this registry.
+                  {t("registries.insecureHint")}
                 </p>
               </div>
             </div>
@@ -631,7 +624,7 @@ export function RegistriesSection() {
                 ) : (
                   <PlugZap className="size-3.5" />
                 )}
-                {testingForm ? "Testing..." : "Test"}
+                {testingForm ? t("registries.testing") : t("registries.test")}
               </Button>
               <div className="flex items-center gap-2">
                 <Button
@@ -640,14 +633,14 @@ export function RegistriesSection() {
                   disabled={saving || testingForm}
                   onClick={() => handleDialogOpenChange(false)}
                 >
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
                 <Button type="submit" disabled={saving || testingForm}>
                   {saving
-                    ? "Saving..."
+                    ? t("common.saving")
                     : editingItem === null
-                      ? "Add registry"
-                      : "Save changes"}
+                      ? t("registries.addRegistry")
+                      : t("registries.saveChanges")}
                 </Button>
               </div>
             </DialogFooter>
@@ -664,19 +657,18 @@ export function RegistriesSection() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Remove{" "}
-              {deleteTarget
-                ? displayServerName(deleteTarget.server).title
-                : "registry"}
-              ?
+              {t("registries.deleteTitle", {
+                name: deleteTarget
+                  ? displayServerName(deleteTarget.server).title
+                  : "registry",
+              })}
             </DialogTitle>
             <DialogDescription>
-              Deletes stored credentials for{" "}
+              {t("registries.deleteDescBefore")}{" "}
               <span className="font-mono text-foreground">
                 {deleteTarget?.server}
               </span>
-              . Future deployments pulling private images from this registry
-              will fail unless host credentials are mounted.
+              . {t("registries.deleteDescAfter")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -686,7 +678,7 @@ export function RegistriesSection() {
               disabled={deleting}
               onClick={() => setDeleteTarget(null)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -694,7 +686,7 @@ export function RegistriesSection() {
               disabled={deleting}
               onClick={() => void handleConfirmDelete()}
             >
-              {deleting ? "Removing..." : "Remove"}
+              {deleting ? t("common.removing") : t("common.remove")}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -15,6 +15,7 @@ import {
   Tablet,
 } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -28,10 +29,10 @@ import {
 
 type SettingsTab = "registries" | "sessions" | "security"
 
-function formatDateTime(iso: string): string {
+function formatDateTime(iso: string, locale: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleString(undefined, {
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -39,27 +40,7 @@ function formatDateTime(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
     hour12: false,
-  })
-}
-
-function formatLastSeen(iso: string): string {
-  const diffSec = Math.max(
-    0,
-    Math.floor((Date.now() - new Date(iso).getTime()) / 1000),
-  )
-  if (diffSec < 60) return "a few seconds ago"
-  const mins = Math.floor(diffSec / 60)
-  if (mins < 60) return mins === 1 ? "1 minute ago" : `${mins} minutes ago`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return hours === 1 ? "1 hour ago" : `${hours} hours ago`
-  const days = Math.floor(hours / 24)
-  return days === 1 ? "1 day ago" : `${days} days ago`
-}
-
-function sessionTitle(session: SessionItem): string {
-  const parts = [session.device, session.os].filter(Boolean)
-  if (parts.length > 0) return parts.join(" · ")
-  return `Session #${session.id}`
+  }).format(date)
 }
 
 function SessionDeviceIcon({ deviceType }: { deviceType: string }) {
@@ -86,6 +67,7 @@ export function SettingsView({
 }: {
   registriesSlot?: ReactNode
 } = {}) {
+  const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const hasRegistries = Boolean(registriesSlot)
@@ -115,9 +97,7 @@ export function SettingsView({
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === "AbortError") return
         setSessionsError(
-          err instanceof Error
-            ? err.message
-            : "Failed to load active sessions.",
+          err instanceof Error ? err.message : t("settings.errLoadSessions"),
         )
       })
       .finally(() => {
@@ -126,10 +106,40 @@ export function SettingsView({
         }
       })
     return () => controller.abort()
-  }, [])
+  }, [t])
 
   function selectTab(tab: SettingsTab) {
     setSearchParams({ tab }, { replace: true })
+  }
+
+  function formatLastSeen(iso: string): string {
+    const diffSec = Math.max(
+      0,
+      Math.floor((Date.now() - new Date(iso).getTime()) / 1000),
+    )
+    if (diffSec < 60) return t("common.aFewSecondsAgo")
+    const mins = Math.floor(diffSec / 60)
+    if (mins < 60) {
+      return mins === 1
+        ? t("common.oneMinuteAgo")
+        : t("common.manyMinutesAgo", { count: mins })
+    }
+    const hours = Math.floor(mins / 60)
+    if (hours < 24) {
+      return hours === 1
+        ? t("common.oneHourAgo")
+        : t("common.manyHoursAgo", { count: hours })
+    }
+    const days = Math.floor(hours / 24)
+    return days === 1
+      ? t("common.oneDayAgo")
+      : t("common.manyDaysAgo", { count: days })
+  }
+
+  function sessionTitle(session: SessionItem): string {
+    const parts = [session.device, session.os].filter(Boolean)
+    if (parts.length > 0) return parts.join(" · ")
+    return t("settings.sessionFallback", { id: session.id })
   }
 
   const otherCount = sessions.filter((s) => !s.is_current).length
@@ -146,11 +156,11 @@ export function SettingsView({
     ...(hasRegistries
       ? [
           {
-            label: "Deployment",
+            label: t("settings.groupDeployment"),
             items: [
               {
                 id: "registries" as const,
-                label: "Registries",
+                label: t("settings.tabRegistries"),
                 icon: Package,
               },
             ],
@@ -158,17 +168,17 @@ export function SettingsView({
         ]
       : []),
     {
-      label: "Account",
+      label: t("settings.groupAccount"),
       items: [
         {
           id: "sessions",
-          label: "Active sessions",
+          label: t("settings.tabSessions"),
           icon: Shield,
           badge: loadingSessions ? undefined : sessions.length,
         },
         {
           id: "security",
-          label: "Password",
+          label: t("settings.tabPassword"),
           icon: KeyRound,
         },
       ],
@@ -185,10 +195,10 @@ export function SettingsView({
         return
       }
       setSessions((prev) => prev.filter((s) => s.id !== session.id))
-      setNotice(`Session #${session.id} revoked immediately.`)
+      setNotice(t("settings.sessionRevoked", { id: session.id }))
     } catch (err) {
       setSessionsError(
-        err instanceof Error ? err.message : "Failed to revoke session.",
+        err instanceof Error ? err.message : t("settings.errRevokeSession"),
       )
     } finally {
       setBusySessionId(null)
@@ -202,11 +212,13 @@ export function SettingsView({
       const res = await revokeOtherSessions()
       setSessions((prev) => prev.filter((s) => s.is_current))
       setNotice(
-        `Revoked ${res.revoked} other ${res.revoked === 1 ? "session" : "sessions"}.`,
+        res.revoked === 1
+          ? t("settings.otherSessionsRevokedOne")
+          : t("settings.otherSessionsRevokedMany", { count: res.revoked }),
       )
     } catch (err) {
       setSessionsError(
-        err instanceof Error ? err.message : "Failed to revoke other sessions.",
+        err instanceof Error ? err.message : t("settings.errRevokeOthers"),
       )
     } finally {
       setBusySessionId(null)
@@ -217,15 +229,15 @@ export function SettingsView({
     e.preventDefault()
     setPwError(null)
     if (!currentPassword) {
-      setPwError("Enter your current password.")
+      setPwError(t("settings.errCurrentPassword"))
       return
     }
     if (newPassword.length < 8) {
-      setPwError("New password must be at least 8 characters.")
+      setPwError(t("settings.errNewPasswordMin"))
       return
     }
     if (newPassword !== confirmPassword) {
-      setPwError("New passwords do not match.")
+      setPwError(t("settings.errNewPasswordsMismatch"))
       return
     }
     setSavingPw(true)
@@ -237,7 +249,7 @@ export function SettingsView({
       await navigate("/login", { replace: true })
     } catch (err) {
       setPwError(
-        err instanceof Error ? err.message : "Could not update password.",
+        err instanceof Error ? err.message : t("settings.errUpdatePassword"),
       )
     } finally {
       setSavingPw(false)
@@ -250,17 +262,21 @@ export function SettingsView({
         {/* Page Header */}
         <div className="border-b border-border pb-5">
           <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
+            <h1 className="text-xl font-semibold tracking-tight">
+              {t("settings.title")}
+            </h1>
             <p className="text-sm text-muted-foreground">
-              Manage container registries, active sessions, and owner
-              credentials.
+              {t("settings.subtitle")}
             </p>
           </div>
         </div>
 
         {/* Centered Two-Column Body */}
         <div className="mt-6 flex flex-col gap-8 md:flex-row">
-          <aside aria-label="Settings navigation" className="shrink-0 md:w-56">
+          <aside
+            aria-label={t("settings.navAria")}
+            className="shrink-0 md:w-56"
+          >
             <nav className="flex gap-1 overflow-x-auto pb-1 md:flex-col md:gap-4 md:overflow-visible md:pb-0">
               {navGroups.map((group) => (
                 <div
@@ -311,11 +327,11 @@ export function SettingsView({
               <section className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
-                    <h2 className="text-base font-semibold">Active sessions</h2>
+                    <h2 className="text-base font-semibold">
+                      {t("settings.sessionsTitle")}
+                    </h2>
                     <p className="text-xs text-muted-foreground">
-                      Active devices and sessions on your account. Revoking a
-                      session signs it out immediately and closes active log
-                      streams.
+                      {t("settings.sessionsDesc")}
                     </p>
                   </div>
                   {otherCount > 0 ? (
@@ -327,7 +343,7 @@ export function SettingsView({
                       onClick={handleRevokeOthers}
                     >
                       <LogOut className="size-3.5" />
-                      Revoke others ({otherCount})
+                      {t("settings.revokeOthers", { count: otherCount })}
                     </Button>
                   ) : null}
                 </div>
@@ -346,7 +362,7 @@ export function SettingsView({
                       onClick={() => setNotice(null)}
                       className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
                     >
-                      Dismiss
+                      {t("common.dismiss")}
                     </button>
                   </div>
                 ) : null}
@@ -363,11 +379,11 @@ export function SettingsView({
                 {loadingSessions ? (
                   <div className="flex items-center gap-2 border-y border-border py-6 text-sm text-muted-foreground">
                     <LoaderCircle className="size-4 animate-spin" />
-                    Loading sessions...
+                    {t("settings.loadingSessions")}
                   </div>
                 ) : sessions.length === 0 ? (
                   <p className="border-y border-border py-6 text-sm text-muted-foreground">
-                    No active sessions found.
+                    {t("settings.noSessions")}
                   </p>
                 ) : (
                   <ul className="space-y-3">
@@ -393,7 +409,7 @@ export function SettingsView({
                             <div className="flex items-center gap-2">
                               {session.is_current ? (
                                 <span className="rounded-full bg-foreground px-2.5 py-0.5 text-xs font-medium text-background">
-                                  Current Session
+                                  {t("settings.currentSession")}
                                 </span>
                               ) : null}
                               <Button
@@ -407,10 +423,10 @@ export function SettingsView({
                                 className="h-7 px-2.5 text-xs"
                               >
                                 {busySessionId === session.id
-                                  ? "Revoking..."
+                                  ? t("settings.revoking")
                                   : session.is_current
-                                    ? "Sign out"
-                                    : "Revoke"}
+                                    ? t("nav.signOut")
+                                    : t("settings.revoke")}
                               </Button>
                             </div>
                           </div>
@@ -421,7 +437,7 @@ export function SettingsView({
                                 <Globe className="size-3.5 shrink-0 text-muted-foreground/80" />
                                 {session.browser ? (
                                   <span>
-                                    Browser:{" "}
+                                    {t("settings.browser")}{" "}
                                     <span className="text-foreground/90">
                                       {session.browser}
                                     </span>
@@ -432,7 +448,7 @@ export function SettingsView({
                                 ) : null}
                                 {session.ip ? (
                                   <span>
-                                    IP address:{" "}
+                                    {t("settings.ipAddress")}{" "}
                                     <span className="font-mono text-foreground/90">
                                       {session.ip}
                                     </span>
@@ -444,14 +460,17 @@ export function SettingsView({
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <Clock className="size-3.5 shrink-0 text-muted-foreground/80" />
                               <span>
-                                Login:{" "}
+                                {t("settings.loginAt")}{" "}
                                 <span className="text-foreground/90">
-                                  {formatDateTime(session.created_at)}
+                                  {formatDateTime(
+                                    session.created_at,
+                                    i18n.language,
+                                  )}
                                 </span>
                               </span>
                               <span aria-hidden="true">·</span>
                               <span>
-                                Last Seen:{" "}
+                                {t("settings.lastSeen")}{" "}
                                 <span className="text-foreground/90">
                                   {formatLastSeen(
                                     session.last_seen_at || session.created_at,
@@ -464,7 +483,7 @@ export function SettingsView({
                               <div className="flex items-center gap-2">
                                 <MapPin className="size-3.5 shrink-0 text-muted-foreground/80" />
                                 <span>
-                                  Location:{" "}
+                                  {t("settings.location")}{" "}
                                   <span className="text-foreground/90">
                                     {session.location}
                                   </span>
@@ -483,10 +502,11 @@ export function SettingsView({
             {activeTab === "security" ? (
               <section className="max-w-md space-y-4">
                 <div className="space-y-1">
-                  <h2 className="text-base font-semibold">Change password</h2>
+                  <h2 className="text-base font-semibold">
+                    {t("settings.passwordTitle")}
+                  </h2>
                   <p className="text-xs text-muted-foreground">
-                    Updating your password revokes all active sessions and
-                    requires signing in again.
+                    {t("settings.passwordDesc")}
                   </p>
                 </div>
 
@@ -496,7 +516,9 @@ export function SettingsView({
                   noValidate
                 >
                   <div className="space-y-1.5">
-                    <Label htmlFor="current-password">Current password</Label>
+                    <Label htmlFor="current-password">
+                      {t("settings.currentPassword")}
+                    </Label>
                     <Input
                       id="current-password"
                       type="password"
@@ -509,12 +531,14 @@ export function SettingsView({
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label htmlFor="new-password">New password</Label>
+                    <Label htmlFor="new-password">
+                      {t("settings.newPassword")}
+                    </Label>
                     <Input
                       id="new-password"
                       type="password"
                       autoComplete="new-password"
-                      placeholder="At least 8 characters"
+                      placeholder={t("auth.passwordMinPlaceholder")}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       disabled={savingPw}
@@ -524,7 +548,7 @@ export function SettingsView({
 
                   <div className="space-y-1.5">
                     <Label htmlFor="confirm-new-password">
-                      Confirm new password
+                      {t("settings.confirmNewPassword")}
                     </Label>
                     <Input
                       id="confirm-new-password"
@@ -547,7 +571,9 @@ export function SettingsView({
                   ) : null}
 
                   <Button type="submit" disabled={savingPw}>
-                    {savingPw ? "Updating..." : "Update password"}
+                    {savingPw
+                      ? t("settings.updatingPassword")
+                      : t("settings.updatePassword")}
                   </Button>
                 </form>
               </section>
