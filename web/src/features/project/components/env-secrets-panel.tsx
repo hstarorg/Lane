@@ -303,7 +303,7 @@ export function EnvSecretsPanel({
               value={envText}
               onChange={(e) => handleEnvTextChange(e.target.value)}
               spellCheck={false}
-              className="min-h-28 bg-background font-mono text-xs leading-relaxed"
+              className="min-h-44 bg-background font-mono text-xs leading-relaxed shadow-2xs"
             />
             <p className="text-xs text-muted-foreground">
               One <span className="font-mono">KEY=value</span> per line. Blank

@@ -307,10 +307,12 @@ export function RegistriesSection() {
             <code className="font-mono">lane-registry-auth</code>.
           </p>
         </div>
-        <Button type="button" size="sm" onClick={openCreate}>
-          <Plus className="size-3.5" />
-          Add registry
-        </Button>
+        {loading || items.length > 0 ? (
+          <Button type="button" size="sm" onClick={openCreate}>
+            <Plus className="size-3.5" />
+            Add registry
+          </Button>
+        ) : null}
       </div>
           {notice ? (
             <div
@@ -359,7 +361,6 @@ export function RegistriesSection() {
               </div>
               <Button
                 type="button"
-                variant="outline"
                 size="sm"
                 onClick={openCreate}
               >

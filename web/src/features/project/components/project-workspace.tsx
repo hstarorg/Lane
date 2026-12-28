@@ -601,28 +601,27 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       <Play className="size-3.5" />
                       Start
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || !targetReady}
-                      title={deployDisabledReason}
-                      onClick={handleDeploy}
-                    >
-                      <CloudDownload className="size-3.5" />
-                      Update
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => setDownConfirmOpen(true)}
-                      className="text-destructive hover:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" />
-                      Down
-                    </Button>
+                    <div className="inline-flex items-center divide-x divide-border overflow-hidden rounded-lg border border-border bg-background shadow-2xs">
+                      <button
+                        type="button"
+                        disabled={busy || !targetReady}
+                        title={deployDisabledReason}
+                        onClick={handleDeploy}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <CloudDownload className="size-3.5 text-muted-foreground" />
+                        Update
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setDownConfirmOpen(true)}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="size-3.5" />
+                        Down
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -636,37 +635,35 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       <CloudDownload className="size-3.5" />
                       Update
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => handleRuntimeAction("restart")}
-                    >
-                      <RefreshCw className="size-3.5" />
-                      Restart
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => handleRuntimeAction("stop")}
-                    >
-                      <Square className="size-3.5" />
-                      Stop
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => setDownConfirmOpen(true)}
-                      className="text-destructive hover:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" />
-                      Down
-                    </Button>
+                    <div className="inline-flex items-center divide-x divide-border overflow-hidden rounded-lg border border-border bg-background shadow-2xs">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleRuntimeAction("restart")}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <RefreshCw className="size-3.5 text-muted-foreground" />
+                        Restart
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleRuntimeAction("stop")}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Square className="size-3 text-muted-foreground" />
+                        Stop
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setDownConfirmOpen(true)}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 className="size-3.5" />
+                        Down
+                      </button>
+                    </div>
                   </>
                 )}
               </>
@@ -783,7 +780,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               />
             </div>
 
-            <div className="min-h-0 overflow-y-auto border-t border-border bg-background px-5 py-4 lg:border-t-0">
+            <div className="min-h-0 overflow-y-auto border-t border-border bg-sidebar/45 px-5 py-4 lg:border-t-0">
               <EnvSecretsPanel
                 targetType={project.target_type}
                 envRows={envRows}
@@ -797,27 +794,27 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             </div>
           </div>
 
-          {/* Optional full-width collapsible live terminal while editing running/stopped projects */}
+          {/* Optional theme-aware collapsible live logs drawer while editing */}
           {project.state !== "inactive" ? (
-            <div className="shrink-0 border-t border-border bg-zinc-950 text-zinc-200">
+            <div className="shrink-0 border-t border-border bg-sidebar">
               <button
                 type="button"
                 aria-expanded={peekTerminalOpen}
                 onClick={() => setPeekTerminalOpen((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 bg-zinc-900/90 px-5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-zinc-100"
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
               >
                 <span className="inline-flex items-center gap-2">
-                  <Terminal className="size-3.5 text-zinc-400" />
+                  <Terminal className="size-3.5" />
                   <span>Live logs</span>
                 </span>
                 {peekTerminalOpen ? (
-                  <ChevronDown className="size-3.5 text-zinc-400" />
+                  <ChevronDown className="size-3.5" />
                 ) : (
-                  <ChevronUp className="size-3.5 text-zinc-400" />
+                  <ChevronUp className="size-3.5" />
                 )}
               </button>
               {peekTerminalOpen ? (
-                <div className="h-60 overflow-hidden border-t border-zinc-800">
+                <div className="h-64 overflow-hidden border-t border-border/70 p-3">
                   <WorkspaceTerminal
                     projectName={project.name}
                     projectState={project.state}
@@ -832,7 +829,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           ) : null}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden bg-muted/45 p-3.5 lg:flex-row dark:bg-sidebar/60">
           <ServiceStatusStrip
             services={runtimeServices}
             loading={runtimeLoading}
@@ -853,7 +850,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               services={runtimeServices}
               selectedService={selectedService}
               onSelectedServiceChange={setSelectedService}
-              hideServiceSelectOnDesktop
             />
           </div>
         </div>

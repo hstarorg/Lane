@@ -77,10 +77,10 @@ export default function ContainerTerminalDialog({
       fontFamily:
         'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
       theme: {
-        background: "#09090b",
+        background: "#111318",
         foreground: "#e4e4e7",
-        cursor: "#e4e4e7",
-        selectionBackground: "rgba(255, 255, 255, 0.18)",
+        cursor: "#2dd4bf",
+        selectionBackground: "rgba(255, 255, 255, 0.16)",
       },
     })
     const fitAddon = new FitAddon()
@@ -224,8 +224,8 @@ export default function ContainerTerminalDialog({
 
   return (
     <Dialog open={service !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="flex h-[78vh] flex-col gap-0 overflow-hidden border-zinc-800 bg-zinc-950 p-0 text-zinc-100 sm:max-w-5xl">
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-900/95 px-4 py-2.5 pr-12">
+      <DialogContent className="flex h-[78vh] flex-col gap-0 overflow-hidden border-zinc-800 bg-[#111318] p-0 text-zinc-100 sm:max-w-5xl">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] bg-[#171a22] px-4 py-2.5 pr-12">
           <div className="flex min-w-0 items-center gap-2.5">
             <SquareTerminal className="size-4 shrink-0 text-zinc-400" />
             <div className="min-w-0">
@@ -290,7 +290,7 @@ export default function ContainerTerminalDialog({
 
         <div
           ref={setHostEl}
-          className="min-h-0 flex-1 overflow-hidden bg-zinc-950 p-2"
+          className="min-h-0 flex-1 overflow-hidden bg-[#111318] p-2.5"
         />
       </DialogContent>
     </Dialog>

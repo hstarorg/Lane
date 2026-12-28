@@ -36,36 +36,48 @@ export function ProjectSidebar({
     <aside
       aria-label="Projects sidebar"
       className={cn(
-        "flex h-full shrink-0 flex-col border-r border-border bg-muted/20",
+        "flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar",
         className,
       )}
     >
-      <div className="shrink-0 space-y-2.5 p-3">
-        <Button
-          type="button"
-          size="default"
-          onClick={onCreateClick}
-          className="w-full justify-center"
-        >
-          <Plus className="size-4" />
-          New project
-        </Button>
+      <div className="shrink-0 space-y-2.5 p-3 pb-2.5">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              Projects
+            </span>
+            <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+              {projects.length}
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            aria-label="New project"
+            title="New project"
+            onClick={onCreateClick}
+            className="size-7 bg-background shadow-2xs"
+          >
+            <Plus className="size-3.5" />
+          </Button>
+        </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
-            placeholder="Search projects..."
+            placeholder="Filter projects..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="h-9 bg-background pl-8 text-sm"
+            className="h-8 bg-background pl-8 text-xs shadow-2xs"
           />
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
         {filtered.length === 0 ? (
-          <div className="px-3 py-10 text-center text-sm text-muted-foreground">
+          <div className="px-3 py-10 text-center text-xs text-muted-foreground">
             {projects.length === 0
               ? "No projects yet."
               : "No matching projects."}
@@ -94,10 +106,10 @@ export function ProjectSidebar({
                     to={`/projects/${project.name}`}
                     className={({ isActive }) =>
                       cn(
-                        "group relative flex flex-col gap-1 rounded-lg border px-3 py-2.5 transition-colors",
+                        "group relative flex flex-col gap-1 rounded-lg border px-3 py-2 transition-colors",
                         isActive
-                          ? "border-border bg-background text-foreground shadow-2xs"
-                          : "border-transparent text-foreground/90 hover:bg-background/60",
+                          ? "border-border bg-background text-foreground shadow-2xs before:absolute before:top-2 before:bottom-2 before:left-0 before:w-0.5 before:rounded-full before:bg-teal-600 dark:before:bg-teal-400"
+                          : "border-transparent text-foreground/85 hover:bg-background/70 hover:text-foreground",
                       )
                     }
                   >
