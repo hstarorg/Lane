@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router"
 import { Boxes, Container } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
@@ -28,6 +29,7 @@ export function CreateProjectDialog({
   open,
   onOpenChange,
 }: CreateProjectDialogProps) {
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const { targets, createProject } = useProjectStore()
 
@@ -73,11 +75,11 @@ export function CreateProjectDialog({
 
     const cleanName = displayName.trim()
     if (!cleanName) {
-      setError("Enter a project name.")
+      setError(t("projects.create.errNameRequired"))
       return
     }
     if (cleanName.length > 80) {
-      setError("Project name must be at most 80 characters.")
+      setError(t("projects.create.errNameMax"))
       return
     }
 
@@ -97,7 +99,7 @@ export function CreateProjectDialog({
       await navigate(`/projects/${created.name}`)
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to create project.",
+        err instanceof Error ? err.message : t("projects.create.errFailed"),
       )
     } finally {
       setSubmitting(false)
@@ -114,20 +116,22 @@ export function CreateProjectDialog({
     >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>New project</DialogTitle>
+          <DialogTitle>{t("projects.create.title")}</DialogTitle>
           <DialogDescription>
-            An immutable identifier (<span className="font-mono">prj-xxxxxxxx</span>)
-            is generated automatically for Compose projects, Kubernetes labels,
-            and URLs.
+            {t("projects.create.descBefore")}
+            <span className="font-mono">prj-xxxxxxxx</span>
+            {t("projects.create.descAfter")}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4" noValidate>
           <div className="space-y-1.5">
-            <Label htmlFor="project-display-name">Project name</Label>
+            <Label htmlFor="project-display-name">
+              {t("projects.create.nameLabel")}
+            </Label>
             <Input
               id="project-display-name"
-              placeholder="Blog API"
+              placeholder={t("projects.create.namePlaceholder")}
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               autoFocus
@@ -136,20 +140,20 @@ export function CreateProjectDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label>Orchestration type</Label>
+            <Label>{t("projects.create.orchestrationLabel")}</Label>
             <div className="grid grid-cols-2 gap-2.5">
               {(
                 [
                   {
                     value: "docker_compose",
                     title: "Docker Compose",
-                    hint: "Single compose.yaml",
+                    hint: t("projects.create.composeHint"),
                     icon: Container,
                   },
                   {
                     value: "kubernetes",
                     title: "Kubernetes",
-                    hint: "Multi-doc manifest.yaml",
+                    hint: t("projects.create.k8sHint"),
                     icon: Boxes,
                   },
                 ] as const
@@ -180,7 +184,7 @@ export function CreateProjectDialog({
               })}
             </div>
             <p className="text-xs text-muted-foreground">
-              Orchestration type is fixed after creation.
+              {t("projects.create.orchestrationFixed")}
             </p>
           </div>
 
@@ -192,22 +196,22 @@ export function CreateProjectDialog({
           >
             <div className="space-y-1.5">
               <Label htmlFor="project-target">
-                Delivery target{" "}
+                {t("projects.create.deliveryTargetLabel")}{" "}
                 <span className="font-normal text-muted-foreground">
-                  (optional)
+                  ({t("common.optional")})
                 </span>
               </Label>
               {compatibleTargets.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                  No matching target yet. You can create now and{" "}
+                  {t("projects.create.noTargetBefore")}{" "}
                   <Link
                     to="/targets"
                     onClick={() => onOpenChange(false)}
                     className="font-medium text-foreground underline underline-offset-2"
                   >
-                    add a target
+                    {t("projects.create.addTargetLink")}
                   </Link>{" "}
-                  later.
+                  {t("projects.create.noTargetAfter")}
                 </p>
               ) : (
                 <TargetSelect
@@ -222,7 +226,9 @@ export function CreateProjectDialog({
 
             {targetType === "kubernetes" ? (
               <div className="space-y-1.5">
-                <Label htmlFor="project-namespace">Namespace</Label>
+                <Label htmlFor="project-namespace">
+                  {t("projects.create.namespaceLabel")}
+                </Label>
                 <Input
                   id="project-namespace"
                   value={namespace}
@@ -244,7 +250,7 @@ export function CreateProjectDialog({
               htmlFor="project-starter"
               className="cursor-pointer font-normal"
             >
-              Pre-fill single-service starter{" "}
+              {t("projects.create.starterLabel")}{" "}
               <span className="font-mono text-xs text-muted-foreground">
                 {targetType === "docker_compose"
                   ? "compose.yaml"
@@ -255,15 +261,15 @@ export function CreateProjectDialog({
 
           <div className="space-y-1.5">
             <Label htmlFor="project-description">
-              Description{" "}
+              {t("projects.create.descriptionLabel")}{" "}
               <span className="font-normal text-muted-foreground">
-                (optional)
+                ({t("common.optional")})
               </span>
             </Label>
             <Textarea
               id="project-description"
               rows={3}
-              placeholder="What this service runs"
+              placeholder={t("projects.create.descriptionPlaceholder")}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="resize-none"
@@ -285,10 +291,12 @@ export function CreateProjectDialog({
               variant="outline"
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button type="submit" disabled={submitting}>
-              {submitting ? "Creating..." : "Create project"}
+              {submitting
+                ? t("projects.create.creating")
+                : t("projects.create.submit")}
             </Button>
           </DialogFooter>
         </form>

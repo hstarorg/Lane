@@ -1,4 +1,5 @@
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import {
   Select,
   SelectContent,
@@ -27,7 +28,8 @@ export function TargetSelect({
   size = "default",
   className,
 }: TargetSelectProps) {
-  const selected = targets.find((t) => t.id === value)
+  const { t } = useTranslation()
+  const selected = targets.find((item) => item.id === value)
 
   return (
     <Select
@@ -57,7 +59,7 @@ export function TargetSelect({
               </span>
             </span>
           ) : (
-            "Select target"
+            t("projects.selectTarget")
           )}
         </SelectValue>
       </SelectTrigger>
@@ -77,7 +79,9 @@ export function TargetSelect({
                 <span className="font-mono text-sm">{target.name}</span>
                 <span className="text-xs text-muted-foreground">
                   {target.mode}
-                  {target.status === "online" ? "" : ` · ${target.status}`}
+                  {target.status === "online"
+                    ? ""
+                    : ` · ${t(`targets.status.${target.status}`)}`}
                 </span>
               </span>
             </SelectItem>

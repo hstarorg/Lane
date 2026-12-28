@@ -1,6 +1,7 @@
 import { useMemo } from "react"
 import { Link } from "react-router"
 import { AlertTriangle, ChevronRight, Clock, Plus } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { formatRelativeTime } from "../format"
 import { useProjectStore } from "../store-context"
@@ -12,13 +13,14 @@ interface ProjectsListViewProps {
 }
 
 export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
+  const { t } = useTranslation()
   const { projects, targets, releases, getCurrentRelease } = useProjectStore()
 
   const summary = useMemo(() => {
     const running = projects.filter((p) => p.state === "running").length
     const stopped = projects.filter((p) => p.state === "stopped").length
     const inactive = projects.filter((p) => p.state === "inactive").length
-    const targetsOnline = targets.filter((t) => t.status === "online").length
+    const targetsOnline = targets.filter((item) => item.status === "online").length
     return {
       running,
       stopped,
@@ -36,23 +38,24 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
       to: string
     }[] = []
 
-    for (const t of targets) {
-      if (t.status === "offline") {
+    for (const target of targets) {
+      if (target.status === "offline") {
         items.push({
-          id: `target-off-${t.id}`,
+          id: `target-off-${target.id}`,
           kind: "warn",
-          text: `Target ${t.name} is offline`,
+          text: t("projects.overview.targetOffline", { name: target.name }),
           to: "/targets",
         })
       }
     }
 
     for (const p of projects) {
+      const label = p.display_name || p.name
       if (p.state === "unhealthy") {
         items.push({
           id: `unhealthy-${p.id}`,
           kind: "warn",
-          text: `${p.display_name || p.name} has unhealthy or restarting containers`,
+          text: t("projects.overview.projectUnhealthy", { name: label }),
           to: `/projects/${p.name}`,
         })
       }
@@ -61,13 +64,13 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
         items.push({
           id: `unpublished-${p.id}`,
           kind: "info",
-          text: `${p.display_name || p.name} has unapplied configuration changes`,
+          text: t("projects.overview.projectUnapplied", { name: label }),
           to: `/projects/${p.name}`,
         })
       }
     }
     return items
-  }, [projects, targets, getCurrentRelease])
+  }, [projects, targets, getCurrentRelease, t])
 
   const recentReleases = useMemo(() => {
     const projectById = new Map(projects.map((p) => [p.id, p]))
@@ -89,16 +92,17 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
       <div className="mx-auto max-w-4xl space-y-8 px-8 py-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
+            <h1 className="text-xl font-semibold tracking-tight">
+              {t("projects.overview.title")}
+            </h1>
             <p className="text-sm text-muted-foreground">
-              Select a project on the left to inspect logs, open a shell, or
-              deploy updates.
+              {t("projects.overview.subtitle")}
             </p>
           </div>
           {projects.length === 0 ? (
             <Button onClick={onCreateClick}>
               <Plus className="size-4" />
-              New project
+              {t("projects.newProject")}
             </Button>
           ) : null}
         </div>
@@ -106,7 +110,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-border/80 bg-card px-4 py-3.5 shadow-2xs">
             <div className="text-xs font-medium text-muted-foreground">
-              Running
+              {t("projects.overview.running")}
             </div>
             <div
               className={
@@ -120,7 +124,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           </div>
           <div className="rounded-xl border border-border/80 bg-card px-4 py-3.5 shadow-2xs">
             <div className="text-xs font-medium text-muted-foreground">
-              Stopped
+              {t("projects.overview.stopped")}
             </div>
             <div
               className={
@@ -134,7 +138,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           </div>
           <div className="rounded-xl border border-border/80 bg-card px-4 py-3.5 shadow-2xs">
             <div className="text-xs font-medium text-muted-foreground">
-              Inactive
+              {t("projects.overview.inactive")}
             </div>
             <div className="mt-1.5 font-mono text-2xl font-semibold tabular-nums text-foreground">
               {summary.inactive}
@@ -142,7 +146,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
           </div>
           <div className="rounded-xl border border-border/80 bg-card px-4 py-3.5 shadow-2xs">
             <div className="text-xs font-medium text-muted-foreground">
-              Targets online
+              {t("projects.overview.targetsOnline")}
             </div>
             <div className="mt-1.5 flex items-baseline gap-1 font-mono text-2xl font-semibold tabular-nums text-foreground">
               <span>{summary.targetsOnline}</span>
@@ -156,7 +160,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
         {attentionItems.length > 0 ? (
           <section className="space-y-2.5">
             <h2 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-              Attention
+              {t("projects.overview.attention")}
             </h2>
             <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border/80 bg-card shadow-2xs">
               {attentionItems.map((item) => (
@@ -183,11 +187,11 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
 
         <section className="space-y-2.5">
           <h2 className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-            Recent deployments
+            {t("projects.overview.recentDeployments")}
           </h2>
           {recentReleases.length === 0 ? (
             <div className="rounded-xl border border-border/80 bg-card px-5 py-7 text-sm text-muted-foreground shadow-2xs">
-              No deployments yet. Open a project to deploy your first stack.
+              {t("projects.overview.noDeployments")}
             </div>
           ) : (
             <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border/80 bg-card shadow-2xs">
@@ -195,7 +199,7 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
                 <li key={release.id}>
                   <Link
                     to={`/projects/${project!.name}`}
-                    className="group grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto_auto] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-muted/40"
+                    className="group grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_6.25rem_4.5rem] items-center gap-4 px-4 py-3 text-sm transition-colors hover:bg-muted/40"
                   >
                     <div className="min-w-0">
                       <span className="font-medium text-foreground group-hover:underline">

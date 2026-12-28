@@ -25,6 +25,7 @@ import {
 } from "@codemirror/view"
 import { tags } from "@lezer/highlight"
 import { Sparkles } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { starterManifest } from "../templates"
 import { manifestFileName, type TargetType } from "../types"
@@ -112,6 +113,7 @@ export function ManifestEditor({
   onChange,
   dirty,
 }: ManifestEditorProps) {
+  const { t } = useTranslation()
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const onChangeRef = useRef(onChange)
@@ -126,8 +128,8 @@ export function ManifestEditor({
   const fileName = manifestFileName(targetType)
   const placeholderText =
     targetType === "docker_compose"
-      ? "# Define your Docker Compose services here..."
-      : "# Define your Kubernetes manifests here (separate with ---)..."
+      ? t("projects.editor.composePlaceholder")
+      : t("projects.editor.k8sPlaceholder")
 
   useEffect(() => {
     const host = hostRef.current
@@ -180,19 +182,19 @@ export function ManifestEditor({
   }, [value])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-muted/20 dark:bg-zinc-950/60">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-border/80 bg-card shadow-2xs">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3.5">
         <div className="flex items-center gap-2">
-          <span className="font-mono text-xs font-medium text-foreground">
+          <span className="font-mono text-xs font-semibold text-foreground">
             {fileName}
           </span>
-          <span className="text-xs text-muted-foreground">
-            {lineCount} lines
+          <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
+            {t("projects.editor.lines", { count: lineCount })}
           </span>
           {dirty ? (
             <span
               className="size-1.5 rounded-full bg-amber-500"
-              title="Unsaved"
+              title={t("projects.editor.unsaved")}
             />
           ) : null}
         </div>
@@ -205,7 +207,7 @@ export function ManifestEditor({
           className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
         >
           <Sparkles className="size-3.5" />
-          Template
+          {t("projects.editor.template")}
         </Button>
       </div>
 

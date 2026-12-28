@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { copyToClipboard } from "@/lib/utils"
 import { formatDuration, formatRelativeTime } from "../format"
@@ -24,30 +25,32 @@ interface ReleasesPanelProps {
   onCancelRelease?: (releaseId: number) => void
 }
 
-function formatDateTime(iso: string): string {
+function formatDateTime(iso: string, locale: string): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleString(undefined, {
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  })
+  }).format(date)
 }
 
 function StepNode({
   status,
   order,
+  label,
 }: {
   status: StepStatus
   order: number
+  label: string
 }) {
   switch (status) {
     case "succeeded":
       return (
         <span
-          aria-label="Succeeded"
+          aria-label={label}
           className="flex size-5 shrink-0 items-center justify-center rounded-full border border-teal-600/30 bg-teal-600/12 text-teal-700 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-300"
         >
           <Check className="size-3" strokeWidth={2.5} />
@@ -56,7 +59,7 @@ function StepNode({
     case "running":
       return (
         <span
-          aria-label="Running"
+          aria-label={label}
           className="flex size-5 shrink-0 items-center justify-center rounded-full border border-foreground/30 bg-foreground/8 text-foreground"
         >
           <LoaderCircle className="size-3 animate-spin" />
@@ -65,7 +68,7 @@ function StepNode({
     case "failed":
       return (
         <span
-          aria-label="Failed"
+          aria-label={label}
           className="flex size-5 shrink-0 items-center justify-center rounded-full border border-destructive/35 bg-destructive/10 text-destructive"
         >
           <X className="size-3" strokeWidth={2.5} />
@@ -74,7 +77,7 @@ function StepNode({
     case "canceled":
       return (
         <span
-          aria-label="Canceled"
+          aria-label={label}
           className="flex size-5 shrink-0 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground"
         >
           <Ban className="size-3" />
@@ -83,7 +86,7 @@ function StepNode({
     case "skipped":
       return (
         <span
-          aria-label="Skipped"
+          aria-label={label}
           className="flex size-5 shrink-0 items-center justify-center rounded-full border border-dashed border-border bg-background text-muted-foreground"
         >
           <Minus className="size-3" />
@@ -92,29 +95,12 @@ function StepNode({
     default:
       return (
         <span
-          aria-label="Pending"
+          aria-label={label}
           className="flex size-5 shrink-0 items-center justify-center rounded-full border border-border bg-background font-mono text-[11px] text-muted-foreground"
         >
           {order}
         </span>
       )
-  }
-}
-
-function stepStatusLabel(status: StepStatus): string | null {
-  switch (status) {
-    case "pending":
-      return "Pending"
-    case "running":
-      return "Running…"
-    case "failed":
-      return "Failed"
-    case "canceled":
-      return "Canceled"
-    case "skipped":
-      return "Skipped"
-    default:
-      return null
   }
 }
 
@@ -126,6 +112,7 @@ export function ReleasesPanel({
   onLoadSnapshot,
   onCancelRelease,
 }: ReleasesPanelProps) {
+  const { t, i18n } = useTranslation()
   const [selectedId, setSelectedId] = useState<number | null>(
     () => initialSelectedId ?? releases[0]?.id ?? null,
   )
@@ -136,6 +123,23 @@ export function ReleasesPanel({
       releases.find((r) => r.id === selectedId) ?? releases[0] ?? undefined,
     [releases, selectedId],
   )
+
+  function stepStatusLabel(status: StepStatus): string | null {
+    switch (status) {
+      case "pending":
+        return t("projects.releaseStatus.pending")
+      case "running":
+        return t("projects.releaseStatus.runningEllipsis")
+      case "failed":
+        return t("projects.releaseStatus.failed")
+      case "canceled":
+        return t("projects.releaseStatus.canceled")
+      case "skipped":
+        return t("projects.releaseStatus.skipped")
+      default:
+        return null
+    }
+  }
 
   async function handleCopyLogs(copyKey: string, text: string) {
     if (!text) return
@@ -150,11 +154,10 @@ export function ReleasesPanel({
     return (
       <div className="flex h-full flex-col items-center justify-center px-6 py-14 text-center">
         <p className="text-sm font-medium text-foreground">
-          No deployment history yet
+          {t("projects.releases.emptyTitle")}
         </p>
         <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-          Deploy this project to record configuration snapshots and execution
-          logs for rollback or troubleshooting.
+          {t("projects.releases.emptyDesc")}
         </p>
       </div>
     )
@@ -164,7 +167,7 @@ export function ReleasesPanel({
     <div className="grid h-full min-h-0 lg:grid-cols-[290px_minmax(0,1fr)] lg:divide-x lg:divide-border">
       <div className="flex min-h-0 flex-col bg-muted/10">
         <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2.5 text-sm font-medium text-muted-foreground">
-          Deployment history ({releases.length})
+          {t("projects.releases.historyHeader", { count: releases.length })}
         </div>
         <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
           {releases.map((entry) => {
@@ -187,7 +190,7 @@ export function ReleasesPanel({
                       </span>
                       {isActive ? (
                         <span className="shrink-0 rounded bg-teal-600/15 px-1.5 py-0.5 text-xs font-medium text-teal-700 dark:text-teal-300">
-                          Current
+                          {t("projects.releases.current")}
                         </span>
                       ) : null}
                     </div>
@@ -202,7 +205,7 @@ export function ReleasesPanel({
                         : ""}
                     </span>
                     <span className="shrink-0">
-                      {formatDateTime(entry.created_at)}
+                      {formatDateTime(entry.created_at, i18n.language)}
                     </span>
                   </div>
                 </button>
@@ -218,19 +221,19 @@ export function ReleasesPanel({
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="text-base font-semibold">
-                  {formatDateTime(activeEntry.created_at)}
+                  {formatDateTime(activeEntry.created_at, i18n.language)}
                 </h2>
                 <ReleaseStatusBadge status={activeEntry.status} />
               </div>
               <p className="text-sm text-muted-foreground">
-                Target{" "}
+                {t("projects.releases.targetPrefix")}{" "}
                 <span className="font-mono text-foreground">
                   {activeEntry.target_name}
                 </span>
                 {targetType === "kubernetes" ? (
                   <>
                     {" "}
-                    in namespace{" "}
+                    {t("projects.releases.inNamespace")}{" "}
                     <span className="font-mono text-foreground">
                       {activeEntry.snapshot_k8s_namespace}
                     </span>
@@ -257,7 +260,7 @@ export function ReleasesPanel({
                   onClick={() => onCancelRelease(activeEntry.id)}
                 >
                   <Ban className="size-3.5" />
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
               ) : null}
               <Button
@@ -267,7 +270,7 @@ export function ReleasesPanel({
                 onClick={() => onLoadSnapshot(activeEntry)}
               >
                 <RotateCcw className="size-3.5" />
-                Restore to editor
+                {t("projects.releases.restoreToEditor")}
               </Button>
             </div>
           </div>
@@ -285,7 +288,11 @@ export function ReleasesPanel({
                 return (
                   <li key={step.step_order} className="relative flex gap-3.5">
                     <div className="flex flex-col items-center pt-0.5">
-                      <StepNode status={step.status} order={step.step_order} />
+                      <StepNode
+                        status={step.status}
+                        order={step.step_order}
+                        label={t(`projects.releaseStatus.${step.status}`)}
+                      />
                       {!isLast ? (
                         <span
                           aria-hidden="true"
@@ -352,12 +359,12 @@ export function ReleasesPanel({
                               {isCopied ? (
                                 <>
                                   <Check className="size-3" />
-                                  Copied
+                                  {t("common.copied")}
                                 </>
                               ) : (
                                 <>
                                   <Copy className="size-3" />
-                                  Copy
+                                  {t("common.copy")}
                                 </>
                               )}
                             </Button>

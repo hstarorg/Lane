@@ -21,6 +21,8 @@ import {
   Trash2,
 } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -311,7 +313,7 @@ export function useProjectRuntime(
         setError(
           err instanceof Error
             ? err.message
-            : "Failed to inspect runtime services.",
+            : i18n.t("projects.runtime.errInspect"),
         )
       } finally {
         if (!signal?.aborted) {
@@ -341,7 +343,7 @@ export function useProjectRuntime(
           setError(
             err instanceof Error
               ? err.message
-              : "Failed to inspect runtime services.",
+              : i18n.t("projects.runtime.errInspect"),
           )
         })
         .finally(() => {
@@ -384,6 +386,7 @@ export function ServiceStatusStrip({
   onOpenShell,
   onRefresh,
 }: ServiceStatusStripProps) {
+  const { t } = useTranslation()
   const [copiedPortKey, setCopiedPortKey] = useState<string | null>(null)
   const [filterQuery, setFilterQuery] = useState("")
   const [collapsed, setCollapsed] = useState(false)
@@ -425,9 +428,15 @@ export function ServiceStatusStrip({
     return null
   }
 
-  const listLabel = targetType === "kubernetes" ? "Pods" : "Containers"
+  const listLabel =
+    targetType === "kubernetes"
+      ? t("projects.runtime.pods")
+      : t("projects.runtime.containers")
+  const listLabelLower = listLabel.toLowerCase()
   const allLabel =
-    targetType === "kubernetes" ? "All pods" : "All containers"
+    targetType === "kubernetes"
+      ? t("projects.runtime.allPods")
+      : t("projects.runtime.allContainers")
 
   if (collapsed) {
     return (
@@ -439,8 +448,8 @@ export function ServiceStatusStrip({
           type="button"
           variant="ghost"
           size="icon-sm"
-          aria-label={`Expand ${listLabel.toLowerCase()}`}
-          title={`Expand ${listLabel.toLowerCase()}`}
+          aria-label={t("projects.runtime.expand", { label: listLabelLower })}
+          title={t("projects.runtime.expand", { label: listLabelLower })}
           onClick={() => setCollapsed(false)}
           className="size-7 text-muted-foreground hover:text-foreground"
         >
@@ -448,7 +457,7 @@ export function ServiceStatusStrip({
         </Button>
         {services.length > 0 ? (
           <span
-            title={`${services.length} ${listLabel.toLowerCase()}`}
+            title={`${services.length} ${listLabelLower}`}
             className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground"
           >
             {services.length}
@@ -477,8 +486,8 @@ export function ServiceStatusStrip({
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="Refresh runtime status"
-            title="Refresh runtime status"
+            aria-label={t("projects.runtime.refreshStatus")}
+            title={t("projects.runtime.refreshStatus")}
             onClick={onRefresh}
             className="size-6 text-muted-foreground hover:text-foreground"
           >
@@ -488,8 +497,10 @@ export function ServiceStatusStrip({
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={`Collapse ${listLabel.toLowerCase()}`}
-            title={`Collapse ${listLabel.toLowerCase()}`}
+            aria-label={t("projects.runtime.collapse", {
+              label: listLabelLower,
+            })}
+            title={t("projects.runtime.collapse", { label: listLabelLower })}
             onClick={() => setCollapsed(true)}
             className="size-6 text-muted-foreground hover:text-foreground"
           >
@@ -506,8 +517,12 @@ export function ServiceStatusStrip({
               type="search"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder={`Filter ${listLabel.toLowerCase()}...`}
-              aria-label={`Filter ${listLabel.toLowerCase()}`}
+              placeholder={t("projects.runtime.filterPlaceholder", {
+                label: listLabelLower,
+              })}
+              aria-label={t("projects.runtime.filterPlaceholder", {
+                label: listLabelLower,
+              })}
               className="h-7 w-full rounded-md border border-input bg-background pr-2 pl-7 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
             />
           </div>
@@ -526,16 +541,16 @@ export function ServiceStatusStrip({
               className="h-6 px-2 text-xs text-destructive hover:text-destructive"
             >
               <RefreshCw className="size-3" />
-              Retry
+              {t("common.retry")}
             </Button>
           </div>
         ) : loading && services.length === 0 ? (
           <div className="px-3.5 py-4 text-xs text-muted-foreground">
-            Inspecting {listLabel.toLowerCase()}...
+            {t("projects.runtime.inspecting", { label: listLabelLower })}
           </div>
         ) : services.length === 0 ? (
           <div className="px-3.5 py-4 text-xs text-muted-foreground">
-            No {listLabel.toLowerCase()} found.
+            {t("projects.runtime.noneFound", { label: listLabelLower })}
           </div>
         ) : (
           <ul className="divide-y divide-border/50">
@@ -564,7 +579,7 @@ export function ServiceStatusStrip({
 
             {filteredServices.length === 0 ? (
               <li className="px-3.5 py-6 text-center text-xs text-muted-foreground">
-                No matching {listLabel.toLowerCase()}.
+                {t("projects.runtime.noMatching", { label: listLabelLower })}
               </li>
             ) : (
               filteredServices.map((svc) => {
@@ -615,13 +630,15 @@ export function ServiceStatusStrip({
                           onClick={() => onOpenShell(svc)}
                           title={
                             svc.state === "running"
-                              ? `Open interactive shell in ${svc.name}`
-                              : "Container is not running"
+                              ? t("projects.runtime.openShell", {
+                                  name: svc.name,
+                                })
+                              : t("projects.runtime.notRunning")
                           }
                           className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/80 bg-background px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           <SquareTerminal className="size-3 text-muted-foreground" />
-                          <span>Bash</span>
+                          <span>{t("projects.runtime.bash")}</span>
                         </button>
                       ) : null}
                     </div>
@@ -663,8 +680,10 @@ export function ServiceStatusStrip({
                               }
                               title={
                                 isCopied
-                                  ? `Copied ${p.label}`
-                                  : `Click to copy ${p.label}`
+                                  ? t("targets.copiedProjectId", {
+                                      name: p.label,
+                                    })
+                                  : t("targets.clickToCopy", { name: p.label })
                               }
                               className={cn(
                                 "inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] tabular-nums transition-colors hover:bg-muted",
@@ -712,6 +731,7 @@ export function WorkspaceTerminal({
   onSelectedServiceChange,
   hideServiceSelectOnDesktop = false,
 }: WorkspaceTerminalProps) {
+  const { t } = useTranslation()
   const [lines, setLines] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
   const [streamError, setStreamError] = useState<string | null>(null)
@@ -818,13 +838,13 @@ export function WorkspaceTerminal({
 
   const selectedLabel =
     selectedService === ALL_SERVICES
-      ? "All services"
+      ? t("projects.runtime.allServices")
       : (serviceOptions.find(([k]) => k === selectedService)?.[1] ??
         selectedService)
 
   return (
     <section
-      aria-label="Container logs"
+      aria-label={t("projects.runtime.logsAria")}
       className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#111318] text-zinc-100 shadow-sm dark:border-white/[0.08]"
     >
       {/* Container Logs Toolbar */}
@@ -832,7 +852,7 @@ export function WorkspaceTerminal({
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-zinc-200">
             <Terminal className="size-3.5 text-zinc-400" />
-            <span>Logs</span>
+            <span>{t("projects.runtime.logsTitle")}</span>
           </div>
 
           {serviceOptions.length > 1 ? (
@@ -845,14 +865,16 @@ export function WorkspaceTerminal({
               >
                 <SelectTrigger
                   size="sm"
-                  aria-label="Filter logs by service"
+                  aria-label={t("projects.runtime.filterLogsAria")}
                   className="h-7 min-w-[130px] border-white/10 bg-[#111318] font-mono text-xs text-zinc-100"
                 >
                   <SelectValue>{selectedLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectContent align="start">
                   <SelectGroup>
-                    <SelectItem value={ALL_SERVICES}>All services</SelectItem>
+                    <SelectItem value={ALL_SERVICES}>
+                      {t("projects.runtime.allServices")}
+                    </SelectItem>
                     {serviceOptions.map(([key, label]) => (
                       <SelectItem key={key} value={key}>
                         <span className="font-mono text-xs">{label}</span>
@@ -885,12 +907,12 @@ export function WorkspaceTerminal({
               )}
             />
             {projectState === "inactive"
-              ? "Inactive"
+              ? t("projects.runtime.inactive")
               : paused
-                ? "Paused"
+                ? t("projects.runtime.paused")
                 : connected
-                  ? "Live"
-                  : "Connecting..."}
+                  ? t("projects.runtime.live")
+                  : t("projects.runtime.connecting")}
           </span>
         </div>
 
@@ -906,12 +928,12 @@ export function WorkspaceTerminal({
             {paused ? (
               <>
                 <Play className="size-3" />
-                Resume
+                {t("projects.runtime.resume")}
               </>
             ) : (
               <>
                 <Pause className="size-3" />
-                Pause
+                {t("projects.runtime.pause")}
               </>
             )}
           </Button>
@@ -924,7 +946,7 @@ export function WorkspaceTerminal({
             className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <Trash2 className="size-3" />
-            Clear
+            {t("projects.runtime.clear")}
           </Button>
           <Button
             type="button"
@@ -937,12 +959,12 @@ export function WorkspaceTerminal({
             {copied ? (
               <>
                 <Check className="size-3" />
-                Copied
+                {t("common.copied")}
               </>
             ) : (
               <>
                 <Copy className="size-3" />
-                Copy
+                {t("common.copy")}
               </>
             )}
           </Button>
@@ -962,10 +984,12 @@ export function WorkspaceTerminal({
       >
         {projectState === "inactive" ? (
           <span className="text-zinc-500">
-            Deploy this project to stream live container logs.
+            {t("projects.runtime.emptyInactive")}
           </span>
         ) : lines.length === 0 ? (
-          <span className="text-zinc-500">Waiting for log output...</span>
+          <span className="text-zinc-500">
+            {t("projects.runtime.waitingOutput")}
+          </span>
         ) : (
           lines.map((line, i) => <LogLine key={i} line={line} />)
         )}

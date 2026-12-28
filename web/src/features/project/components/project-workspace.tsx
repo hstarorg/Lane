@@ -7,6 +7,7 @@ import {
   type FormEvent,
 } from "react"
 import { Link, useNavigate } from "react-router"
+import { useTranslation } from "react-i18next"
 import {
   ArrowLeft,
   Ban,
@@ -40,7 +41,6 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { getProjectSecretsApi } from "../api"
 import { useProjectStore } from "../store-context"
 import {
   formatTargetType,
@@ -48,11 +48,7 @@ import {
   type Release,
   type ServiceRuntime,
 } from "../types"
-import {
-  EnvSecretsPanel,
-  type EnvRow,
-  type SecretRow,
-} from "./env-secrets-panel"
+import { EnvSecretsPanel, type EnvRow } from "./env-secrets-panel"
 import { ManifestEditor } from "./manifest-editor"
 import { ReleasesPanel } from "./releases-panel"
 import {
@@ -85,11 +81,8 @@ function rowsToEnvRecord(rows: EnvRow[]): Record<string, string> {
   return out
 }
 
-function secretKeysToRows(keys: string[]): SecretRow[] {
-  return keys.map((key) => ({ id: `sec-${key}`, key, value: null }))
-}
-
 export function ProjectWorkspace({ project }: { project: Project }) {
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const {
     targets,
@@ -121,13 +114,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [envRows, setEnvRows] = useState<EnvRow[]>(() =>
     envRecordToRows(project.env_vars),
   )
-  const [secretRows, setSecretRows] = useState<SecretRow[]>(() =>
-    secretKeysToRows(project.secret_keys),
-  )
-  const [serverSecrets, setServerSecrets] = useState<Record<
-    string,
-    string
-  > | null>(null)
   const [panelResetVersion, setPanelResetVersion] = useState(0)
   const [targetId, setTargetId] = useState<number | null>(project.target_id)
   const [namespace, setNamespace] = useState<string>(project.k8s_namespace)
@@ -191,33 +177,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     }
   }, [watchedDeployId, latestStatus, refreshRuntime])
 
-  const secretsDiff = useMemo(() => {
-    if (project.target_type !== "kubernetes") {
-      return { set: {} as Record<string, string>, remove: [] as string[] }
-    }
-    const existing = new Set(project.secret_keys)
-    const currentKeys = new Set<string>()
-    const set: Record<string, string> = {}
-
-    for (const row of secretRows) {
-      const key = row.key.trim()
-      if (!key) continue
-      currentKeys.add(key)
-      if (row.value === null) continue
-      if (
-        existing.has(key) &&
-        serverSecrets !== null &&
-        serverSecrets[key] === row.value
-      ) {
-        continue
-      }
-      set[key] = row.value
-    }
-
-    const remove = project.secret_keys.filter((k) => !currentKeys.has(k))
-    return { set, remove }
-  }, [project.target_type, project.secret_keys, secretRows, serverSecrets])
-
   const configDirty = useMemo(() => {
     if (manifest !== project.manifest_yaml) return true
     if (targetId !== project.target_id) return true
@@ -229,10 +188,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     }
     const nextEnv = rowsToEnvRecord(envRows)
     if (JSON.stringify(nextEnv) !== JSON.stringify(project.env_vars)) return true
-    if (Object.keys(secretsDiff.set).length > 0) return true
-    if (secretsDiff.remove.length > 0) return true
     return false
-  }, [manifest, targetId, namespace, envRows, secretsDiff, project])
+  }, [manifest, targetId, namespace, envRows, project])
 
   const deliveryChanged =
     currentDeployment !== undefined &&
@@ -244,9 +201,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const isDeploying = runningDeployment !== null
   const targetReady = Boolean(selectedTarget && selectedTarget.is_online)
   const deployDisabledReason = !selectedTarget
-    ? "Select a target first"
+    ? t("projects.workspace.selectTargetFirst")
     : !selectedTarget.is_online
-      ? "Target is offline"
+      ? t("projects.workspace.targetOffline")
       : undefined
 
   async function persistConfiguration() {
@@ -258,14 +215,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           ? namespace.trim() || "default"
           : "default",
       env_vars: rowsToEnvRecord(envRows),
-      secrets_set:
-        Object.keys(secretsDiff.set).length > 0 ? secretsDiff.set : undefined,
-      secrets_remove:
-        secretsDiff.remove.length > 0 ? secretsDiff.remove : undefined,
     })
     setEnvRows(envRecordToRows(updated.env_vars))
-    setSecretRows(secretKeysToRows(updated.secret_keys))
-    setServerSecrets(null)
     setPanelResetVersion((v) => v + 1)
   }
 
@@ -274,10 +225,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setActionError(null)
     try {
       await persistConfiguration()
-      setNotice("Configuration saved.")
+      setNotice(t("projects.workspace.noticeSaved"))
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to save configuration.",
+        err instanceof Error ? err.message : t("projects.workspace.errSave"),
       )
     } finally {
       setBusy(false)
@@ -289,16 +240,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setTargetId(project.target_id)
     setNamespace(project.k8s_namespace)
     setEnvRows(envRecordToRows(project.env_vars))
-    setSecretRows(secretKeysToRows(project.secret_keys))
-    setServerSecrets(null)
     setPanelResetVersion((v) => v + 1)
-  }
-
-  async function handleRevealSecrets(): Promise<Record<string, string>> {
-    if (serverSecrets !== null) return serverSecrets
-    const loaded = await getProjectSecretsApi(project.name)
-    setServerSecrets(loaded)
-    return loaded
   }
 
   async function handleDeploy() {
@@ -317,7 +259,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       setPeekTerminalOpen(false)
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to start deployment.",
+        err instanceof Error ? err.message : t("projects.workspace.errDeploy"),
       )
     } finally {
       setBusy(false)
@@ -332,20 +274,22 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     try {
       await runRuntimeAction(project.name, action)
       if (action === "start") {
-        setNotice("Started containers.")
+        setNotice(t("projects.workspace.noticeStarted"))
       } else if (action === "restart") {
-        setNotice("Restarted workloads in place.")
+        setNotice(t("projects.workspace.noticeRestarted"))
       } else if (action === "stop") {
-        setNotice("Stopped workloads. Volumes and configuration preserved.")
+        setNotice(t("projects.workspace.noticeStopped"))
       } else {
         setDownConfirmOpen(false)
-        setNotice("Removed containers and networks. Project is now inactive.")
+        setNotice(t("projects.workspace.noticeDown"))
       }
       void refreshRuntime()
     } catch (err) {
       setDownConfirmOpen(false)
       setActionError(
-        err instanceof Error ? err.message : `Failed to ${action} project.`,
+        err instanceof Error
+          ? err.message
+          : t("projects.workspace.errAction", { action }),
       )
     } finally {
       setBusy(false)
@@ -356,10 +300,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setActionError(null)
     try {
       await cancelRelease(deployId)
-      setNotice("Cancellation requested.")
+      setNotice(t("projects.workspace.noticeCancelRequested"))
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to cancel deployment.",
+        err instanceof Error ? err.message : t("projects.workspace.errCancel"),
       )
     }
   }
@@ -370,7 +314,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setPanelResetVersion((v) => v + 1)
     setHistoryOpen(false)
     setEditing(true)
-    setNotice("Restored configuration snapshot into the editor.")
+    setNotice(t("projects.workspace.noticeRestored"))
   }
 
   async function handleSaveDetails(e: FormEvent<HTMLFormElement>) {
@@ -383,10 +327,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         description: description.trim(),
       })
       setSettingsOpen(false)
-      setNotice("Project details updated.")
+      setNotice(t("projects.workspace.noticeDetailsUpdated"))
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to update project details.",
+        err instanceof Error
+          ? err.message
+          : t("projects.workspace.errUpdateDetails"),
       )
     } finally {
       setBusy(false)
@@ -402,7 +348,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       await navigate("/projects", { replace: true })
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to delete project.",
+        err instanceof Error ? err.message : t("projects.workspace.errDelete"),
       )
       setBusy(false)
     }
@@ -416,7 +362,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <Link
               to="/projects"
-              aria-label="Back to projects"
+              aria-label={t("projects.workspace.backToProjects")}
               className="inline-flex items-center text-muted-foreground hover:text-foreground lg:hidden"
             >
               <ArrowLeft className="size-4" />
@@ -433,7 +379,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     to="/targets"
                     className="rounded-md border border-dashed border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
                   >
-                    + Add target
+                    {t("projects.workspace.addTargetInline")}
                   </Link>
                 ) : (
                   <TargetSelect
@@ -449,7 +395,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 {project.target_type === "kubernetes" ? (
                   <Input
                     id="workspace-namespace"
-                    aria-label="Kubernetes namespace"
+                    aria-label={t("projects.workspace.k8sNamespaceAria")}
                     value={namespace}
                     onChange={(e) => setNamespace(e.target.value)}
                     placeholder="default"
@@ -474,10 +420,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   type="button"
                   size="sm"
                   onClick={() => setHistoryOpen(true)}
-                  title="View live deployment progress"
+                  title={t("projects.workspace.viewLiveProgress")}
                 >
                   <LoaderCircle className="size-3.5 animate-spin" />
-                  Deploying…
+                  {t("projects.workspace.deploying")}
                 </Button>
                 <Button
                   type="button"
@@ -486,7 +432,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   onClick={() => handleCancelDeployment(runningDeployment.id)}
                 >
                   <Ban className="size-3.5" />
-                  Cancel
+                  {t("common.cancel")}
                 </Button>
               </>
             ) : editing ? (
@@ -501,7 +447,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       onClick={discardConfiguration}
                     >
                       <RotateCcw className="size-3.5" />
-                      Discard
+                      {t("projects.workspace.discard")}
                     </Button>
                     <Button
                       type="button"
@@ -511,7 +457,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       onClick={saveConfiguration}
                     >
                       <Save className="size-3.5" />
-                      Save
+                      {t("common.save")}
                     </Button>
                     <Button
                       type="button"
@@ -521,7 +467,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       onClick={handleDeploy}
                     >
                       <Rocket className="size-3.5" />
-                      Save &amp; Deploy
+                      {t("projects.workspace.saveAndDeploy")}
                     </Button>
                   </>
                 ) : (
@@ -537,7 +483,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         }}
                       >
                         <X className="size-3.5" />
-                        Close editor
+                        {t("projects.workspace.closeEditor")}
                       </Button>
                     ) : null}
                     <Button
@@ -550,12 +496,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       {project.state === "inactive" ? (
                         <>
                           <Rocket className="size-3.5" />
-                          Deploy
+                          {t("projects.workspace.deploy")}
                         </>
                       ) : (
                         <>
                           <CloudDownload className="size-3.5" />
-                          Update
+                          {t("projects.workspace.update")}
                         </>
                       )}
                     </Button>
@@ -571,7 +517,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                   onClick={() => setEditing(true)}
                 >
                   <Pencil className="size-3.5" />
-                  Edit
+                  {t("common.edit")}
                 </Button>
 
                 {project.state === "inactive" ? (
@@ -583,7 +529,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     onClick={handleDeploy}
                   >
                     <Rocket className="size-3.5" />
-                    Deploy
+                    {t("projects.workspace.deploy")}
                   </Button>
                 ) : project.state === "stopped" ? (
                   <>
@@ -599,7 +545,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       }
                     >
                       <Play className="size-3.5" />
-                      Start
+                      {t("projects.workspace.start")}
                     </Button>
                     <div className="inline-flex h-7 items-center divide-x divide-border overflow-hidden rounded-[min(var(--radius-md),12px)] border border-border bg-background shadow-2xs">
                       <button
@@ -610,7 +556,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <CloudDownload className="size-3.5 text-muted-foreground" />
-                        Update
+                        {t("projects.workspace.update")}
                       </button>
                       <button
                         type="button"
@@ -619,7 +565,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 className="size-3.5" />
-                        Down
+                        {t("projects.workspace.down")}
                       </button>
                     </div>
                   </>
@@ -633,7 +579,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       onClick={handleDeploy}
                     >
                       <CloudDownload className="size-3.5" />
-                      Update
+                      {t("projects.workspace.update")}
                     </Button>
                     <div className="inline-flex h-7 items-center divide-x divide-border overflow-hidden rounded-[min(var(--radius-md),12px)] border border-border bg-background shadow-2xs">
                       <button
@@ -643,7 +589,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <RefreshCw className="size-3.5 text-muted-foreground" />
-                        Restart
+                        {t("projects.workspace.restart")}
                       </button>
                       <button
                         type="button"
@@ -652,7 +598,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Square className="size-3 text-muted-foreground" />
-                        Stop
+                        {t("projects.workspace.stop")}
                       </button>
                       <button
                         type="button"
@@ -661,7 +607,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 className="size-3.5" />
-                        Down
+                        {t("projects.workspace.down")}
                       </button>
                     </div>
                   </>
@@ -679,7 +625,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               variant="ghost"
               size="sm"
               onClick={() => setHistoryOpen(true)}
-              title="Deployment progress, history & rollback"
+              title={t("projects.workspace.historyTooltip")}
               className="text-muted-foreground hover:text-foreground sm:min-w-[6.75rem] sm:justify-start"
             >
               <span className="relative inline-flex shrink-0">
@@ -690,12 +636,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 )}
                 {!isDeploying && latestDeployment?.status === "failed" ? (
                   <span
-                    aria-label="Latest deployment failed"
+                    aria-label={t("projects.workspace.latestFailedAria")}
                     className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive ring-2 ring-background"
                   />
                 ) : null}
               </span>
-              <span className="hidden sm:inline">History</span>
+              <span className="hidden sm:inline">
+                {t("projects.workspace.history")}
+              </span>
               <span className="font-mono text-xs tabular-nums">
                 {history.length > 0 ? history.length : ""}
               </span>
@@ -705,8 +653,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label="Project settings"
-              title="Project settings"
+              aria-label={t("projects.workspace.projectSettings")}
+              title={t("projects.workspace.projectSettings")}
               onClick={() => setSettingsOpen(true)}
               className="text-muted-foreground hover:text-foreground"
             >
@@ -721,14 +669,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-5 py-1.5 text-xs text-muted-foreground">
           <Info className="size-3.5 shrink-0" />
           <span>
-            Target change applies on next deploy. Running workloads on{" "}
+            {t("projects.workspace.targetSwitchBefore")}{" "}
             <span className="font-mono text-foreground">
               {currentDeployment.target_name}
               {project.target_type === "kubernetes"
                 ? `/${currentDeployment.snapshot_k8s_namespace}`
                 : ""}
             </span>{" "}
-            stay untouched.
+            {t("projects.workspace.targetSwitchAfter")}
           </span>
         </div>
       ) : null}
@@ -744,7 +692,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             onClick={() => setActionError(null)}
             className="underline underline-offset-2 opacity-80 hover:opacity-100"
           >
-            Dismiss
+            {t("common.dismiss")}
           </button>
         </div>
       ) : null}
@@ -763,16 +711,16 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             onClick={() => setNotice(null)}
             className="underline underline-offset-2 opacity-80 hover:opacity-100"
           >
-            Dismiss
+            {t("common.dismiss")}
           </button>
         </div>
       ) : null}
 
-      {/* Main Body: Spacious Full-Width Logs (default) OR Full-Width Editor (when editing) */}
+      {/* Main Body: Spacious Full-Width Logs (default) OR Framed Editor Cards (when editing) */}
       {editing ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="grid min-h-0 flex-1 overflow-y-auto lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:divide-x lg:divide-border lg:overflow-hidden">
-            <div className="min-h-[320px] overflow-hidden lg:min-h-0">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/45 dark:bg-sidebar/60">
+          <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-3.5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:overflow-hidden">
+            <div className="min-h-[340px] min-w-0 overflow-hidden lg:min-h-0">
               <ManifestEditor
                 projectName={project.name}
                 targetType={project.target_type}
@@ -782,15 +730,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               />
             </div>
 
-            <div className="min-h-0 overflow-y-auto border-t border-border bg-sidebar/45 px-5 py-4 lg:border-t-0">
+            <div className="min-h-[280px] min-w-0 overflow-hidden lg:min-h-0">
               <EnvSecretsPanel
+                projectName={project.name}
                 targetType={project.target_type}
                 envRows={envRows}
                 onEnvRowsChange={setEnvRows}
-                secretRows={secretRows}
-                serverSecrets={serverSecrets}
-                onSecretRowsChange={setSecretRows}
-                onRevealSecrets={handleRevealSecrets}
                 resetVersion={panelResetVersion}
               />
             </div>
@@ -798,16 +743,16 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
           {/* Optional theme-aware collapsible live logs drawer while editing */}
           {project.state !== "inactive" ? (
-            <div className="shrink-0 border-t border-border bg-sidebar">
+            <div className="shrink-0 border-t border-border bg-background/90">
               <button
                 type="button"
                 aria-expanded={peekTerminalOpen}
                 onClick={() => setPeekTerminalOpen((v) => !v)}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 px-5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                className="flex h-9 w-full cursor-pointer items-center justify-between gap-2 px-5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
               >
                 <span className="inline-flex items-center gap-2">
                   <Terminal className="size-3.5" />
-                  <span>Live logs</span>
+                  <span>{t("projects.workspace.liveLogs")}</span>
                 </span>
                 {peekTerminalOpen ? (
                   <ChevronDown className="size-3.5" />
@@ -816,7 +761,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                 )}
               </button>
               {peekTerminalOpen ? (
-                <div className="h-64 overflow-hidden border-t border-border/70 p-3">
+                <div className="h-64 overflow-hidden border-t border-border/70 bg-muted/45 p-3 dark:bg-sidebar/60">
                   <WorkspaceTerminal
                     projectName={project.name}
                     projectState={project.state}
@@ -873,10 +818,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
         <DialogContent className="flex h-[80vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
           <div className="shrink-0 border-b border-border px-5 py-3.5 pr-12">
-            <DialogTitle>Deployments &amp; history</DialogTitle>
+            <DialogTitle>{t("projects.workspace.historyDialogTitle")}</DialogTitle>
             <DialogDescription className="mt-1">
-              Track live 5-step deployment progress, inspect past logs, or
-              restore an earlier snapshot into the editor.
+              {t("projects.workspace.historyDialogDesc")}
             </DialogDescription>
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
@@ -897,15 +841,17 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Project settings</DialogTitle>
+            <DialogTitle>{t("projects.workspace.settingsDialogTitle")}</DialogTitle>
             <DialogDescription>
-              Manage metadata or delete this project from the workspace.
+              {t("projects.workspace.settingsDialogDesc")}
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSaveDetails} className="space-y-4">
             <div className="space-y-1.5">
-              <Label htmlFor="settings-display-name">Display name</Label>
+              <Label htmlFor="settings-display-name">
+                {t("projects.workspace.displayName")}
+              </Label>
               <Input
                 id="settings-display-name"
                 value={displayName}
@@ -914,7 +860,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="settings-description">Description</Label>
+              <Label htmlFor="settings-description">
+                {t("projects.workspace.description")}
+              </Label>
               <Input
                 id="settings-description"
                 value={description}
@@ -924,13 +872,17 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             </div>
             <div className="grid grid-cols-2 gap-4 rounded-lg border border-border bg-muted/25 p-3 text-xs">
               <div>
-                <div className="text-muted-foreground">Identifier</div>
+                <div className="text-muted-foreground">
+                  {t("projects.workspace.identifier")}
+                </div>
                 <div className="mt-0.5 font-mono text-foreground">
                   {project.name}
                 </div>
               </div>
               <div>
-                <div className="text-muted-foreground">Type</div>
+                <div className="text-muted-foreground">
+                  {t("projects.workspace.type")}
+                </div>
                 <div className="mt-0.5 text-foreground">
                   {formatTargetType(project.target_type)}
                 </div>
@@ -938,19 +890,19 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             </div>
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={busy}>
-                Save details
+                {t("projects.workspace.saveDetails")}
               </Button>
             </div>
           </form>
 
           <section className="space-y-2.5 border-t border-border pt-4">
             <h3 className="text-sm font-semibold text-destructive">
-              Delete project
+              {t("projects.workspace.deleteProject")}
             </h3>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {project.state === "inactive"
-                ? "Removes this project from the workspace list while keeping deployment history archived."
-                : "Run Down first to remove running containers or workloads before deleting this project."}
+                ? t("projects.workspace.deleteHintInactive")
+                : t("projects.workspace.deleteHintActive")}
             </p>
             <Button
               type="button"
@@ -959,7 +911,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               disabled={busy || project.state !== "inactive"}
               onClick={handleDeleteProject}
             >
-              Delete project
+              {t("projects.workspace.deleteProject")}
             </Button>
           </section>
         </DialogContent>
@@ -970,12 +922,19 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Take down {project.display_name || project.name}?
+              {t("projects.workspace.downTitle", {
+                name: project.display_name || project.name,
+              })}
             </DialogTitle>
             <DialogDescription>
               {project.target_type === "docker_compose"
-                ? `Runs docker compose -p ${project.name} down --remove-orphans. Containers and networks are removed; named volumes and configuration are preserved.`
-                : `Removes managed Kubernetes resources labeled lane.io/project=${project.name} in namespace ${project.k8s_namespace}. PersistentVolumeClaims and configuration are preserved.`}
+                ? t("projects.workspace.downDescCompose", {
+                    name: project.name,
+                  })
+                : t("projects.workspace.downDescK8s", {
+                    name: project.name,
+                    namespace: project.k8s_namespace,
+                  })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -984,14 +943,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               variant="outline"
               onClick={() => setDownConfirmOpen(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
               variant="destructive"
               onClick={() => handleRuntimeAction("down")}
             >
-              Run Down
+              {t("projects.workspace.runDown")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1001,19 +960,20 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 }
 
 export function ProjectNotFound({ name }: { name: string }) {
+  const { t } = useTranslation()
   return (
     <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-      <h1 className="text-lg font-semibold">Project not found</h1>
+      <h1 className="text-lg font-semibold">{t("projects.notFoundTitle")}</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        No project named <span className="font-mono">{name}</span> exists in
-        this workspace.
+        {t("projects.notFoundBefore")}{" "}
+        <span className="font-mono">{name}</span> {t("projects.notFoundAfter")}
       </p>
       <div className="mt-4">
         <Link
           to="/projects"
           className={buttonVariants({ variant: "outline", size: "sm" })}
         >
-          Back to overview
+          {t("projects.backToOverview")}
         </Link>
       </div>
     </div>

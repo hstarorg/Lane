@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import { NavLink } from "react-router"
 import { Boxes, Container, Plus, Search } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useProjectStore } from "../store-context"
@@ -16,6 +17,7 @@ export function ProjectSidebar({
   onCreateClick,
   className,
 }: ProjectSidebarProps) {
+  const { t } = useTranslation()
   const { projects, getTargetById, getCurrentRelease } = useProjectStore()
   const [query, setQuery] = useState("")
 
@@ -34,7 +36,7 @@ export function ProjectSidebar({
 
   return (
     <aside
-      aria-label="Projects sidebar"
+      aria-label={t("projects.sidebarAria")}
       className={cn(
         "flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar",
         className,
@@ -44,7 +46,7 @@ export function ProjectSidebar({
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-              Projects
+              {t("projects.sidebarTitle")}
             </span>
             <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
               {projects.length}
@@ -54,8 +56,8 @@ export function ProjectSidebar({
             type="button"
             variant="outline"
             size="icon-sm"
-            aria-label="New project"
-            title="New project"
+            aria-label={t("projects.newProject")}
+            title={t("projects.newProject")}
             onClick={onCreateClick}
             className="size-7 bg-background shadow-2xs"
           >
@@ -67,7 +69,7 @@ export function ProjectSidebar({
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             type="search"
-            placeholder="Filter projects..."
+            placeholder={t("projects.filterPlaceholder")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="h-8 bg-background pl-8 text-xs shadow-2xs"
@@ -79,8 +81,8 @@ export function ProjectSidebar({
         {filtered.length === 0 ? (
           <div className="px-3 py-10 text-center text-xs text-muted-foreground">
             {projects.length === 0
-              ? "No projects yet."
-              : "No matching projects."}
+              ? t("projects.emptySidebar")
+              : t("projects.noMatching")}
           </div>
         ) : (
           <ul className="space-y-1">
@@ -116,7 +118,7 @@ export function ProjectSidebar({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
                         <span
-                          aria-label={project.state}
+                          aria-label={t(`projects.state.${project.state}`)}
                           className={cn(
                             "size-2 shrink-0 rounded-full",
                             dotClass,
@@ -128,10 +130,10 @@ export function ProjectSidebar({
                       </div>
                       {isModified ? (
                         <span
-                          title="Saved configuration differs from running deployment"
+                          title={t("projects.modifiedTooltip")}
                           className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
                         >
-                          Modified
+                          {t("projects.modified")}
                         </span>
                       ) : null}
                     </div>
@@ -141,7 +143,7 @@ export function ProjectSidebar({
                         <RuntimeIcon className="size-3.5 shrink-0" />
                         <span className="truncate">
                           {project.target_id === null
-                            ? "No target"
+                            ? t("projects.noTarget")
                             : (target?.name ?? `target-${project.target_id}`)}
                           {project.target_id !== null &&
                           project.target_type === "kubernetes"

@@ -4,6 +4,8 @@ import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
 import { RefreshCw, SquareTerminal } from "lucide-react"
 import { cn } from "cn"
+import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -57,6 +59,7 @@ export default function ContainerTerminalDialog({
   service,
   onClose,
 }: ContainerTerminalDialogProps) {
+  const { t } = useTranslation()
   const [shell, setShell] = useState<ShellChoice>("auto")
   const [sessionNonce, setSessionNonce] = useState(0)
   const [connState, setConnState] = useState<ConnState>("connecting")
@@ -154,7 +157,9 @@ export default function ContainerTerminalDialog({
             term.writeln(`\r\n\x1b[31m[error] ${msg.message}\x1b[0m`)
           } else if (msg.type === "exit") {
             setConnState("exited")
-            term.writeln("\r\n\x1b[90m[session exited]\x1b[0m")
+            term.writeln(
+              `\r\n\x1b[90m${i18n.t("projects.terminal.sessionExited")}\x1b[0m`,
+            )
           }
         } catch {
           term.write(ev.data)
@@ -165,14 +170,16 @@ export default function ContainerTerminalDialog({
     ws.onerror = () => {
       if (closedByCleanup) return
       setConnState("error")
-      setErrorMsg((prev) => prev ?? "Terminal WebSocket connection failed.")
+      setErrorMsg((prev) => prev ?? i18n.t("projects.terminal.wsFailed"))
     }
 
     ws.onclose = (ev) => {
       if (closedByCleanup) return
       setConnState((cur) => (cur === "error" ? "error" : "exited"))
       if (ev.reason && ev.code !== 1000) {
-        term.writeln(`\r\n\x1b[90m[disconnected: ${ev.reason}]\x1b[0m`)
+        term.writeln(
+          `\r\n\x1b[90m${i18n.t("projects.terminal.disconnected", { reason: ev.reason })}\x1b[0m`,
+        )
       }
     }
 
@@ -215,12 +222,12 @@ export default function ContainerTerminalDialog({
 
   const statusMeta =
     connState === "connected"
-      ? { label: "Connected", dot: "bg-teal-400" }
+      ? { label: t("projects.terminal.connected"), dot: "bg-teal-400" }
       : connState === "connecting"
-        ? { label: "Connecting…", dot: "bg-amber-400" }
+        ? { label: t("projects.terminal.connecting"), dot: "bg-amber-400" }
         : connState === "error"
-          ? { label: "Error", dot: "bg-red-400" }
-          : { label: "Exited", dot: "bg-zinc-500" }
+          ? { label: t("projects.terminal.error"), dot: "bg-red-400" }
+          : { label: t("projects.terminal.exited"), dot: "bg-zinc-500" }
 
   return (
     <Dialog open={service !== null} onOpenChange={(open) => !open && onClose()}>
@@ -233,7 +240,7 @@ export default function ContainerTerminalDialog({
                 {displayName}
               </DialogTitle>
               <DialogDescription className="sr-only">
-                Interactive shell session inside container {displayName}
+                {t("projects.terminal.desc", { name: displayName })}
               </DialogDescription>
             </div>
             <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-300">
@@ -253,7 +260,7 @@ export default function ContainerTerminalDialog({
             >
               <SelectTrigger
                 size="sm"
-                aria-label="Shell"
+                aria-label={t("projects.terminal.shellAria")}
                 className="h-7 min-w-[92px] border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
               >
                 <SelectValue>
@@ -277,7 +284,7 @@ export default function ContainerTerminalDialog({
               className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
             >
               <RefreshCw className="size-3" />
-              Reconnect
+              {t("projects.terminal.reconnect")}
             </Button>
           </div>
         </div>
