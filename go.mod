@@ -3,6 +3,7 @@ module github.com/hstarorg/lane
 go 1.27.4
 
 ignore (
+	./site/node_modules
 	./tests/e2e/node_modules
 	./web/node_modules
 )

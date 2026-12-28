@@ -1,0 +1,14 @@
+{
+  "name": "lane-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "vitepress": "^1.6.4"
+  }
+}

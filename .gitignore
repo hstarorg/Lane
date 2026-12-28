@@ -3,6 +3,9 @@ tmp/
 data/
 web/node_modules/
 web/dist/
+site/node_modules/
+site/.vitepress/dist/
+site/.vitepress/cache/
 tests/e2e/node_modules/
 tests/e2e/test-results/
 tests/e2e/playwright-report/
