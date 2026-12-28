@@ -102,7 +102,7 @@ func main() {
 	logStream := release.NewLiveLogStream()
 	authSvc.SetSessionKickHook(logStream.KickSession)
 
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	if err := targetSvc.EnsureLocalTargets(ctx); err != nil {
 		slog.Warn("probe local targets failed", "err", err)
 	}

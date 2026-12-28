@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/feature/target"
@@ -23,10 +24,14 @@ func TestTargetsCRUDAndAgentLongPoll(t *testing.T) {
 	}
 	defer func() { _ = database.Close() }()
 
+	secretKey, err := crypto.LoadOrCreateSecretKey("target-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
 	srv := server.New(database, nil, "test-target")
 	authSvc := auth.NewService(database)
 	hub := provider.NewAgentHub()
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 
 	api := srv.Group("/api/v1")
 	auth.RegisterRoutes(api, authSvc)
@@ -122,10 +127,42 @@ func TestTargetsCRUDAndAgentLongPoll(t *testing.T) {
 		t.Fatalf("PATCH /targets/:id = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Retrieve stored install token anytime without rotating or disconnecting.
+	rec = doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/targets/%d/token", createResp.Target.ID), nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /targets/:id/token = %d %s", rec.Code, rec.Body.String())
+	}
+	var fetchedResp struct {
+		Target target.TargetView `json:"target"`
+		Token  string            `json:"token"`
+	}
+	decodeJSON(t, rec, &fetchedResp)
+	if fetchedResp.Token != createResp.Token {
+		t.Fatalf("GET /token returned %q, want original %q", fetchedResp.Token, createResp.Token)
+	}
+
 	// Reset token disconnects agent immediately and invalidates old secret.
 	rec = doJSON(srv, http.MethodPost, fmt.Sprintf("/api/v1/targets/%d/reset-token", createResp.Target.ID), map[string]string{}, cookie, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /reset-token = %d %s", rec.Code, rec.Body.String())
+	}
+	var resetResp struct {
+		Target target.TargetView `json:"target"`
+		Token  string            `json:"token"`
+	}
+	decodeJSON(t, rec, &resetResp)
+	if resetResp.Token == "" || resetResp.Token == createResp.Token {
+		t.Fatalf("reset token should differ from original token")
+	}
+
+	// Subsequent GET /token returns the newly rotated token.
+	rec = doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/targets/%d/token", createResp.Target.ID), nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /token after reset = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &fetchedResp)
+	if fetchedResp.Token != resetResp.Token {
+		t.Fatalf("GET /token after reset = %q, want %q", fetchedResp.Token, resetResp.Token)
 	}
 	if hub.IsOnline(createResp.Target.ID) {
 		t.Fatalf("expected target disconnected immediately on token reset")

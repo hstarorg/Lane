@@ -41,7 +41,7 @@ func TestRemoteAgentEndToEndReleaseActionsAndGuards(t *testing.T) {
 
 	authSvc := auth.NewService(database)
 	authSvc.SetSessionKickHook(logStream.KickSession)
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	projectSvc := project.NewService(database, secretKey, locker, hub, nil, nil)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, nil, nil, logStream)
 

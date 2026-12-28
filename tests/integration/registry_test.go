@@ -72,7 +72,7 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 	logStream := release.NewLiveLogStream()
 	fakeExec := &captureRegistryExecutor{}
 
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	registrySvc := registry.NewService(database, secretKey)
 	projectSvc := project.NewService(database, secretKey, locker, hub, fakeExec, fakeExec)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, fakeExec, fakeExec, logStream)

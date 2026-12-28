@@ -81,7 +81,7 @@ func TestProjectSecretsReleaseAndRuntimeActions(t *testing.T) {
 
 	authSvc := auth.NewService(database)
 	authSvc.SetSessionKickHook(logStream.KickSession)
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	projectSvc := project.NewService(database, secretKey, locker, hub, execStub, execStub)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, execStub, execStub, logStream)
 
@@ -300,7 +300,7 @@ func TestCreateProjectWithoutTarget(t *testing.T) {
 	api := srv.Group("/api/v1")
 
 	authSvc := auth.NewService(database)
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	projectSvc := project.NewService(database, secretKey, locker, hub, execStub, execStub)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, execStub, execStub, logStream)
 
@@ -401,7 +401,7 @@ func TestRuntimeTargetResolutionAndStateReconciliation(t *testing.T) {
 	api := srv.Group("/api/v1")
 
 	authSvc := auth.NewService(database)
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	projectSvc := project.NewService(database, secretKey, locker, hub, execStub, execStub)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, execStub, execStub, logStream)
 

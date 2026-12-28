@@ -50,6 +50,7 @@ func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot := api.Group("/targets", auth.RequireAuth(authSvc))
 	prot.GET("", handleList(svc))
 	prot.POST("", handleCreate(svc))
+	prot.GET("/:id/token", handleGetToken(svc))
 	prot.PATCH("/:id", handleRename(svc))
 	prot.POST("/:id/reset-token", handleResetToken(svc))
 	prot.DELETE("/:id", handleDelete(svc))
@@ -104,6 +105,21 @@ func handleRename(svc *Service) echo.HandlerFunc {
 			return err
 		}
 		return c.JSON(http.StatusOK, map[string]any{"target": view})
+	}
+}
+
+func handleGetToken(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		id, err := parseID(c.Param("id"))
+		if err != nil {
+			return err
+		}
+		view, token, err := svc.GetToken(c.Request().Context(), id, requestOrigin(c))
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, targetTokenResponse{Target: view, Token: token})
 	}
 }
 
