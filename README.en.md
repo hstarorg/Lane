@@ -63,6 +63,7 @@ services:
 Open `http://localhost:8080` to complete initial setup.
 - Mounting `/var/run/docker.sock` automatically registers the built-in local Docker target (`local-docker`).
 - Running the server inside a Kubernetes cluster with a ServiceAccount automatically registers the built-in in-cluster target (`local-k8s`) with no separate agent needed.
+- If serving Lane behind a reverse proxy (such as Nginx), preserve the original `Host` header (e.g. `proxy_set_header Host $http_host;`) so the built-in same-origin CSRF check matches browser `Origin` headers instead of returning `403`.
 
 ### 2. Connect a Remote Agent
 

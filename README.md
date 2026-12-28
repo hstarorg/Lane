@@ -63,6 +63,7 @@ services:
 打开 `http://localhost:8080` 完成初始化设置。
 - 挂载 `/var/run/docker.sock` 会自动启用内置本地 Docker 目标（`local-docker`）。
 - 若服务端本身部署在 Kubernetes 集群内且具备 ServiceAccount，会自动启用内置本地集群目标（`local-k8s`），无需额外部署 Agent。
+- 若通过 Nginx 等反向代理暴露服务端，请务必透传原始 `Host` 头（如 `proxy_set_header Host $http_host;`），否则写接口同源 CSRF 校验会返回 `403`。
 
 ### 2. 接入远程 Agent
 
