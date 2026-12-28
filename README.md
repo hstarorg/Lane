@@ -184,7 +184,7 @@ docker run --rm -it --entrypoint /usr/local/bin/docker \
 | :--- | :--- | :--- |
 | `LANE_ADDR` | `:80` | HTTP 监听地址（非 Docker 环境默认 `:8080`） |
 | `LANE_DB` | `/var/lib/lane/lane.db` | SQLite 文件路径或 `postgres://...` 连接串 |
-| `LANE_SECRET_KEY` | 自动生成 | 项目机密、Agent Token 与仓库凭据的加密主密钥 |
+| `LANE_SECRET_KEY` | SQLite 自动生成 / **Postgres 必填** | 项目机密、Agent Token 与仓库凭据的加密主密钥；SQLite 自动持久化在数据目录 `.lane.key`，使用 `postgres://...` 时必须显式配置（可用 `openssl rand -hex 32` 生成），避免容器重建后密钥丢失导致无法解密 |
 | `LANE_ENV` | `prod` | 运行环境（`prod` 输出 JSON 日志，非 Docker 默认 `dev` 文本日志） |
 | `LANE_LOG_LEVEL` | `info` | 日志级别（`debug` / `info` / `warn` / `error`） |
 

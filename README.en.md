@@ -184,7 +184,7 @@ Then start Lane with `-v /var/lib/lane/.docker:/root/.docker:ro`.
 | :--- | :--- | :--- |
 | `LANE_ADDR` | `:80` | HTTP listen address (`:8080` outside Docker) |
 | `LANE_DB` | `/var/lib/lane/lane.db` | SQLite file path or `postgres://...` URL |
-| `LANE_SECRET_KEY` | auto-generated | Master encryption key for secrets, agent tokens, and registries |
+| `LANE_SECRET_KEY` | Auto-generated for SQLite / **required for Postgres** | Master encryption key for secrets, agent tokens, and registries; auto-saved to `.lane.key` beside SQLite DB, required when using `postgres://...` (generate with `openssl rand -hex 32`) so container recreates never lose decryption keys |
 | `LANE_ENV` | `prod` | Runtime mode (`prod` outputs JSON logs; `dev` text logs outside Docker) |
 | `LANE_LOG_LEVEL` | `info` | Log level (`debug` / `info` / `warn` / `error`) |
 

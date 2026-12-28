@@ -106,6 +106,12 @@ func main() {
 		return
 	}
 
+	envSecretKey := os.Getenv("LANE_SECRET_KEY")
+	if isPostgresDSN(cfg.DB) && strings.TrimSpace(envSecretKey) == "" {
+		slog.Error("LANE_SECRET_KEY is required when using PostgreSQL (generate one with: openssl rand -hex 32)")
+		os.Exit(1)
+	}
+
 	database, err := db.Open(ctx, cfg.DB)
 	if err != nil {
 		slog.Error("open database", "err", err)
@@ -115,7 +121,7 @@ func main() {
 	defer func() { _ = database.Close() }()
 
 	dataDir := dataDirFromDSN(cfg.DB)
-	secretKey, err := crypto.LoadOrCreateSecretKey(os.Getenv("LANE_SECRET_KEY"), filepath.Join(dataDir, ".lane.key"))
+	secretKey, err := crypto.LoadOrCreateSecretKey(envSecretKey, filepath.Join(dataDir, ".lane.key"))
 	if err != nil {
 		slog.Error("load secret key", "err", err)
 		os.Exit(1)
@@ -199,8 +205,12 @@ func envBool(key string) bool {
 	}
 }
 
+func isPostgresDSN(dsn string) bool {
+	return strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
+}
+
 func dataDirFromDSN(dsn string) string {
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") || dsn == ":memory:" {
+	if isPostgresDSN(dsn) || dsn == ":memory:" {
 		return "data"
 	}
 	clean := strings.TrimPrefix(strings.SplitN(dsn, "?", 2)[0], "file:")
