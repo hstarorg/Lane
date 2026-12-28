@@ -208,3 +208,7 @@ make dev    # 启动后端 (:8080) + Vite HMR (:5173)
 make test   # 运行后端竞态测试与前端类型检查
 make build  # 构建前后端一体化单二进制 (bin/lane)
 ```
+
+## 许可协议
+
+[MITNC-1.1](./LICENSE)（Source-Available / Anti-Capture）

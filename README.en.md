@@ -208,3 +208,7 @@ make dev    # start backend (:8080) + Vite HMR (:5173)
 make test   # run Go race tests & frontend typecheck
 make build  # build single binary (bin/lane)
 ```
+
+## License
+
+[MITNC-1.1](./LICENSE) (Source-Available / Anti-Capture)
