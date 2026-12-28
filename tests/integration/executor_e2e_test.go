@@ -95,6 +95,9 @@ if [ "${1:-}" = "compose" ]; then
     *" ps --all --format json "*)
       if [ "${FAKE_DOCKER_PS_STATE:-running}" = "unhealthy" ]; then
         echo '{"Name":"demo-app-1","Service":"app","Image":"nginx:alpine","State":"running","Health":"unhealthy","Status":"Up 3 seconds (unhealthy)","Publishers":[]}'
+      elif [ "${FAKE_DOCKER_PS_STATE:-running}" = "with_init" ]; then
+        echo '{"Name":"demo-app-1","Service":"app","Image":"nginx:alpine","State":"running","Health":"healthy","Status":"Up 5 seconds (healthy)","Publishers":[{"URL":"0.0.0.0","TargetPort":80,"PublishedPort":8080,"Protocol":"tcp"}]}'
+        echo '{"Name":"demo-migrate-1","Service":"migrate","Image":"nginx:alpine","State":"exited","Health":"","Status":"Exited (0) 2 seconds ago","Publishers":[]}'
       else
         echo '{"Name":"demo-app-1","Service":"app","Image":"nginx:alpine","State":"running","Health":"healthy","Status":"Up 5 seconds (healthy)","Publishers":[{"URL":"0.0.0.0","TargetPort":80,"PublishedPort":8080,"Protocol":"tcp"}]}'
       fi
@@ -172,6 +175,10 @@ JSON
     if [ "${2:-}" = "namespace" ]; then
       ns="${3:-default}"
       touch %q"/ns-${ns}"
+      if [ "${FAKE_KUBECTL_NS_RACE:-}" = "1" ]; then
+        echo "Error from server (AlreadyExists): namespaces \"$ns\" already exists" >&2
+        exit 1
+      fi
       echo "namespace/$ns created"
       exit 0
     fi
@@ -363,7 +370,8 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 		t.Fatalf("patch project = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 5. Trigger real 5-step ComposeExecutor release.
+	// 5. Trigger real 5-step ComposeExecutor release (with clean Exited(0) one-shot init container).
+	t.Setenv("FAKE_DOCKER_PS_STATE", "with_init")
 	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projName+"/releases", map[string]string{
 		"version": "1.2.3",
 	}, cookie, nil)
@@ -411,7 +419,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 		Services []provider.ServiceRuntime `json:"services"`
 	}
 	decodeJSON(t, rec, &rtResp)
-	if len(rtResp.Services) != 1 || rtResp.Services[0].Health != "healthy" || len(rtResp.Services[0].Ports) != 1 || rtResp.Services[0].Ports[0].PublishedPort != 8080 {
+	if len(rtResp.Services) != 2 || rtResp.Services[0].Health != "healthy" || len(rtResp.Services[0].Ports) != 1 || rtResp.Services[0].Ports[0].PublishedPort != 8080 {
 		t.Fatalf("unexpected compose runtime services: %+v", rtResp.Services)
 	}
 
@@ -444,6 +452,23 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 	failedRel := waitForReleaseTerminal(t, srv, cookie, relResp.Release.ID)
 	if failedRel.Status != db.ReleaseStatusFailed {
 		t.Fatalf("expected failed compose release on unhealthy container, got %s", failedRel.Status)
+	}
+
+	// 10. Trigger prepare config validation failure -> trailing steps marked skipped.
+	t.Setenv("FAKE_DOCKER_FAIL", "config")
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projName+"/releases", map[string]string{
+		"version": "1.2.5",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create config-fail release = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &relResp)
+	cfgFailRel := waitForReleaseTerminal(t, srv, cookie, relResp.Release.ID)
+	if cfgFailRel.Status != db.ReleaseStatusFailed {
+		t.Fatalf("expected failed release on compose config error, got %s", cfgFailRel.Status)
+	}
+	if len(cfgFailRel.Steps) < 5 || cfgFailRel.Steps[1].Status != db.StepStatusFailed || cfgFailRel.Steps[4].Status != db.StepStatusSkipped {
+		t.Fatalf("expected prepare=failed and verify=skipped, got %+v", cfgFailRel.Steps)
 	}
 }
 
@@ -556,6 +581,9 @@ func TestFullStackK8sExecutorAndAgentFlow(t *testing.T) {
 		t.Fatalf("create k8s registry = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Simulate concurrent namespace AlreadyExists race on first apply.
+	t.Setenv("FAKE_KUBECTL_NS_RACE", "1")
+
 	k8sManifest := `apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -570,6 +598,8 @@ spec:
       labels:
         app: web
     spec:
+      imagePullSecrets:
+        - name: custom-pull-secret
       containers:
         - name: web
           image: registry.k8s.local/web:1.0
@@ -648,6 +678,7 @@ spec:
 	}
 	for _, want := range []string{
 		provider.K8sRegistrySecretName,
+		"custom-pull-secret",
 		"kubernetes.io/dockerconfigjson",
 		"lane.io/project: " + projName,
 		"kind: ConfigMap",

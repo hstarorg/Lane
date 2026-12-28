@@ -849,9 +849,48 @@ func TestRemoteAgentP2ProtocolCapabilitiesTLSAndCommands(t *testing.T) {
 		t.Fatalf("empty instance_id /agent/poll while active = %d, want 409", emptyIDPoll.Code)
 	}
 
-	// 7. CheckAgent verifies one-shot handshake & cleans up session immediately (no 45s ghost lease).
-	stopAgent2()
-	// Wait briefly for agent2 graceful disconnect.
+	// 7. Handover retry: replacement agent receives 409 while old agent is still online,
+	// then seamlessly claims the session once the old agent disconnects gracefully.
+	handoverCtx, stopHandover := context.WithCancel(ctx)
+	handoverErrCh := make(chan error, 1)
+	go func() {
+		handoverErrCh <- provider.RunAgent(handoverCtx, provider.AgentConfig{
+			Token:        targetResp.Token,
+			InstanceID:   "handover-next",
+			PollTimeout:  200 * time.Millisecond,
+			CACertPath:   caPath,
+			Capabilities: []db.TargetType{db.TargetTypeDockerCompose},
+			AgentInfo:    &db.TargetAgentInfo{Hostname: "handover-host"},
+		})
+	}()
+	time.Sleep(150 * time.Millisecond) // let handover-next hit initial 409
+	stopAgent2()                       // old agent disconnects cleanly
+	deadline = time.Now().Add(5 * time.Second)
+	handoverOK := false
+	for time.Now().Before(deadline) {
+		r := doJSON(srv, http.MethodGet, "/api/v1/targets", nil, cookie, nil)
+		var list struct {
+			Targets []target.TargetView `json:"targets"`
+		}
+		decodeJSON(t, r, &list)
+		for _, tg := range list.Targets {
+			if tg.ID == targetResp.Target.ID && tg.Status == "online" && tg.AgentInfo.Hostname == "handover-host" {
+				handoverOK = true
+				break
+			}
+		}
+		if handoverOK {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !handoverOK {
+		t.Fatalf("expected handover-next to take over after 409 retry")
+	}
+	stopHandover()
+	<-handoverErrCh
+
+	// 8. CheckAgent verifies one-shot handshake & cleans up session immediately (no 45s ghost lease).
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if !hub.IsOnline(targetResp.Target.ID) {

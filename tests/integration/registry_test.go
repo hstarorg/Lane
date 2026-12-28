@@ -240,6 +240,61 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 	}
 	_ = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/registries/%d", mockRegResp.Registry.ID), nil, cookie, nil)
 
+	// Verify OCI v2 Bearer token challenge flow (401 Bearer realm -> /token exchange -> /v2/ Bearer auth)
+	// and invalid credential rejection via POST /api/v1/registries/test.
+	var bearerRegURL string
+	bearerReg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			u, p, ok := r.BasicAuth()
+			if ok && u == "bearer-user" && p == "bearer-pass" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"token":"mock-jwt-token"}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/v2/":
+			if r.Header.Get("Authorization") == "Bearer mock-jwt-token" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry.mock",scope="registry:catalog:*"`, bearerRegURL))
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	bearerRegURL = bearerReg.URL
+	defer bearerReg.Close()
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]any{
+		"server":      bearerReg.URL,
+		"username":    "bearer-user",
+		"password":    "bearer-pass",
+		"is_insecure": true,
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /registries/test bearer = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &testRes)
+	if !testRes.OK {
+		t.Fatalf("expected Bearer OCI v2 test OK, got %+v", testRes)
+	}
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]any{
+		"server":      bearerReg.URL,
+		"username":    "bearer-user",
+		"password":    "wrong-pass",
+		"is_insecure": true,
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /registries/test bad bearer = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &testRes)
+	if testRes.OK || testRes.Error == "" {
+		t.Fatalf("expected Bearer OCI v2 bad password to fail cleanly, got %+v", testRes)
+	}
+
 	// Delete docker.io entry.
 	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), nil, cookie, nil)
 	if rec.Code != http.StatusNoContent {
