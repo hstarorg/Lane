@@ -1,12 +1,14 @@
 package crypto
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -18,25 +20,44 @@ const (
 	argonSaltLen               = 16
 	argonKeyLen         uint32 = 32
 	argonMaxConcurrency        = 4 // caps peak Argon2id memory at 256 MiB
+	argonWaitTimeout           = 10 * time.Second
 )
 
 var (
-	ErrInvalidHash = errors.New("invalid password hash format")
-	argonSem       = make(chan struct{}, argonMaxConcurrency)
+	ErrInvalidHash  = errors.New("invalid password hash format")
+	ErrPasswordBusy = errors.New("password hashing concurrency limit reached")
+	argonSem        = make(chan struct{}, argonMaxConcurrency)
 )
 
-func deriveArgonKey(password string, salt []byte, iterations, memory uint32, parallelism uint8, keyLen uint32) []byte {
-	argonSem <- struct{}{}
-	defer func() { <-argonSem }()
-	return argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, keyLen)
+func deriveArgonKey(ctx context.Context, password string, salt []byte, iterations, memory uint32, parallelism uint8, keyLen uint32) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	timer := time.NewTimer(argonWaitTimeout)
+	defer timer.Stop()
+	select {
+	case argonSem <- struct{}{}:
+		defer func() { <-argonSem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, ErrPasswordBusy
+	}
+	return argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, keyLen), nil
 }
 
-func HashPassword(password string) (string, error) {
+func HashPassword(ctx context.Context, password string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
-	key := deriveArgonKey(password, salt, argonIterations, argonMemory, argonParallelism, argonKeyLen)
+	key, err := deriveArgonKey(ctx, password, salt, argonIterations, argonMemory, argonParallelism, argonKeyLen)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf(
 		"$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version,
@@ -48,7 +69,7 @@ func HashPassword(password string) (string, error) {
 	), nil
 }
 
-func VerifyPassword(password, encodedHash string) (bool, error) {
+func VerifyPassword(ctx context.Context, password, encodedHash string) (bool, error) {
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
 		return false, ErrInvalidHash
@@ -77,6 +98,9 @@ func VerifyPassword(password, encodedHash string) (bool, error) {
 		return false, ErrInvalidHash
 	}
 
-	derived := deriveArgonKey(password, salt, iterations, memory, parallelism, uint32(len(expected)))
+	derived, err := deriveArgonKey(ctx, password, salt, iterations, memory, parallelism, uint32(len(expected)))
+	if err != nil {
+		return false, err
+	}
 	return subtle.ConstantTimeCompare(derived, expected) == 1, nil
 }

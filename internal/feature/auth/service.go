@@ -77,8 +77,11 @@ func (s *Service) Setup(ctx context.Context, username, password string, meta Ses
 		return nil, nil, "", errs.Conflict("instance is already initialized")
 	}
 
-	pwHash, err := crypto.HashPassword(password)
+	pwHash, err := crypto.HashPassword(ctx, password)
 	if err != nil {
+		if errors.Is(err, crypto.ErrPasswordBusy) {
+			return nil, nil, "", errs.TooManyRequests("authentication service is busy, please try again shortly")
+		}
 		return nil, nil, "", fmt.Errorf("hash password: %w", err)
 	}
 
@@ -137,14 +140,25 @@ func (s *Service) Login(ctx context.Context, username, password, prevToken strin
 	err := s.db.NewSelect().Model(user).Where("username = ?", cleanUser).Scan(ctx)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			_, _ = crypto.VerifyPassword(password, dummyPasswordHash)
+			if _, vErr := crypto.VerifyPassword(ctx, password, dummyPasswordHash); errors.Is(vErr, crypto.ErrPasswordBusy) {
+				return nil, nil, "", errs.TooManyRequests("authentication service is busy, please try again shortly")
+			}
 			return nil, nil, "", errs.Unauthorized("invalid username or password")
 		}
 		return nil, nil, "", fmt.Errorf("query user: %w", err)
 	}
 
-	ok, err := crypto.VerifyPassword(password, user.PasswordHash)
-	if err != nil || !ok {
+	ok, err := crypto.VerifyPassword(ctx, password, user.PasswordHash)
+	if err != nil {
+		if errors.Is(err, crypto.ErrPasswordBusy) {
+			return nil, nil, "", errs.TooManyRequests("authentication service is busy, please try again shortly")
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, "", err
+		}
+		return nil, nil, "", errs.Unauthorized("invalid username or password")
+	}
+	if !ok {
 		return nil, nil, "", errs.Unauthorized("invalid username or password")
 	}
 
@@ -318,12 +332,24 @@ func (s *Service) ChangePassword(ctx context.Context, userID int64, currentPassw
 	if err := s.db.NewSelect().Model(user).Where("id = ?", userID).Scan(ctx); err != nil {
 		return db.WrapErr(err)
 	}
-	ok, err := crypto.VerifyPassword(currentPassword, user.PasswordHash)
-	if err != nil || !ok {
+	ok, err := crypto.VerifyPassword(ctx, currentPassword, user.PasswordHash)
+	if err != nil {
+		if errors.Is(err, crypto.ErrPasswordBusy) {
+			return errs.TooManyRequests("authentication service is busy, please try again shortly")
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return errs.BadRequest("current password is incorrect")
 	}
-	newHash, err := crypto.HashPassword(newPassword)
+	if !ok {
+		return errs.BadRequest("current password is incorrect")
+	}
+	newHash, err := crypto.HashPassword(ctx, newPassword)
 	if err != nil {
+		if errors.Is(err, crypto.ErrPasswordBusy) {
+			return errs.TooManyRequests("authentication service is busy, please try again shortly")
+		}
 		return fmt.Errorf("hash new password: %w", err)
 	}
 
