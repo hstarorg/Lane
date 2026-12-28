@@ -8,7 +8,7 @@ Server and remote Agent share the same single binary and container image (`ghcr.
 
 ## Features
 
-- **Native Docker Compose & Kubernetes**: Drive each project with a single `compose.yaml` or multi-doc `manifest.yaml` plus `.env`, with encrypted secrets and one-click snapshot restore.
+- **Native Docker Compose & Kubernetes**: Drive each project with a single `compose.yaml` or multi-doc `manifest.yaml` plus `.env`, with encrypted Kubernetes secrets and history snapshot restore to the editor (reusing current project secrets on redeploy).
 - **Zero-Inbound-Port Reverse Agent**: Remote nodes connect out to the server over plain HTTP/HTTPS long-polling (no WebSocket reverse-proxy tweaks or inbound firewall holes). Local targets are auto-enabled when `docker.sock` is mounted or when running in-cluster.
 - **Simple Single-Owner Security**: Single owner account, database-backed online sessions with instant revocation, and built-in encrypted private registry credentials.
 - **Live Operations**: Reconciled container/pod status, live log streaming, instant start/restart/stop/down, and step-by-step deployment output.

@@ -358,7 +358,7 @@
       "errUpdateDetails": "Failed to update project details.",
       "errDelete": "Failed to delete project.",
       "historyDialogTitle": "Deployments & history",
-      "historyDialogDesc": "Track live 5-step deployment progress, inspect past logs, or restore an earlier snapshot into the editor.",
+      "historyDialogDesc": "Track live 5-step deployment progress, inspect past logs, or restore an earlier manifest & env snapshot into the editor (current project secrets stay unchanged).",
       "settingsDialogTitle": "Project settings",
       "settingsDialogDesc": "Manage metadata or delete this project from the workspace.",
       "displayName": "Display name",

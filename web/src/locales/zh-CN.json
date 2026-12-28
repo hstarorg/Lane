@@ -358,7 +358,7 @@
       "errUpdateDetails": "更新项目信息失败。",
       "errDelete": "删除项目失败。",
       "historyDialogTitle": "部署进度与历史",
-      "historyDialogDesc": "跟踪 5 步实时部署进度、排查历史日志，或将任意版本快照恢复到编辑器。",
+      "historyDialogDesc": "跟踪 5 步实时部署进度、排查历史日志，或将任意版本的清单与环境变量快照恢复到编辑器（当前项目机密保持不变）。",
       "settingsDialogTitle": "项目设置",
       "settingsDialogDesc": "修改项目元信息，或从工作空间删除此项目。",
       "displayName": "显示名称",

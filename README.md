@@ -8,7 +8,7 @@
 
 ## 特性
 
-- **Docker Compose 与 Kubernetes 原生编排**：单份 `compose.yaml` 或多文档 `manifest.yaml` + `.env` 驱动，支持加密机密与历史快照一键回滚。
+- **Docker Compose 与 Kubernetes 原生编排**：单份 `compose.yaml` 或多文档 `manifest.yaml` + `.env` 驱动，支持 Kubernetes 加密机密（Secrets）与历史配置快照恢复到编辑器（部署时沿用当前项目机密）。
 - **免开端口反向 Agent**：跨机节点通过纯 HTTP/HTTPS 长轮询主动连回服务端，无需配置反代 WebSocket 或开放目标机入站端口；本机挂载 `docker.sock` 或运行于 K8s 集群内时自动内置本地目标。
 - **单人极简安全**：单一主人账号、数据库会话实时可视与一键踢下线，内置私有镜像仓库加密凭据管理。
 - **实时观测**：容器/Pod 状态自动校准、实时日志流、一键启停重启与部署进度追踪。
