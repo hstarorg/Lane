@@ -13,6 +13,28 @@
 - **单人极简安全**：单一主人账号、数据库会话实时可视与一键踢下线，内置私有镜像仓库加密凭据管理。
 - **实时观测**：容器/Pod 状态自动校准、实时日志流、一键启停重启与部署进度追踪。
 
+## 界面预览
+
+### 首页概览（Overview）
+
+![首页概览](./docs/images/overview.png)
+
+### 部署目标管理（Targets）
+
+![部署目标管理](./docs/images/targets.png)
+
+### 项目编排与环境变量编辑（Edit）
+
+![项目编辑](./docs/images/edit.png)
+
+### 部署进度与历史记录（Deploy）
+
+![部署进度与历史记录](./docs/images/deploy.png)
+
+### 容器交互式终端（Bash）
+
+![容器交互式终端](./docs/images/bash.png)
+
 ## 快速开始
 
 ### 1. 启动服务端

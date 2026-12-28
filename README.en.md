@@ -13,6 +13,28 @@ Server and remote Agent share the same single binary and container image (`ghcr.
 - **Simple Single-Owner Security**: Single owner account, database-backed online sessions with instant revocation, and built-in encrypted private registry credentials.
 - **Live Operations**: Reconciled container/pod status, live log streaming, instant start/restart/stop/down, and step-by-step deployment output.
 
+## Screenshots
+
+### Overview
+
+![Overview](./docs/images/overview.png)
+
+### Targets
+
+![Targets](./docs/images/targets.png)
+
+### Project Editor
+
+![Project Editor](./docs/images/edit.png)
+
+### Deployments & History
+
+![Deployments & History](./docs/images/deploy.png)
+
+### Interactive Container Bash
+
+![Interactive Container Bash](./docs/images/bash.png)
+
 ## Quick Start
 
 ### 1. Start the Server
