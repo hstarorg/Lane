@@ -26,13 +26,16 @@ import (
 var version = "dev"
 
 type Config struct {
-	Addr         string
-	Env          string
-	DB           string
-	Agent        bool
-	AgentToken   string
-	AgentServer  string
-	AgentWorkDir string
+	Addr          string
+	Env           string
+	LogLevel      string
+	DB            string
+	Agent         bool
+	AgentToken    string
+	AgentServer   string
+	AgentWorkDir  string
+	AgentCACert   string
+	AgentInsecure bool
 }
 
 func LoadConfig(args []string) (Config, error) {
@@ -40,11 +43,14 @@ func LoadConfig(args []string) (Config, error) {
 	var cfg Config
 	fs.StringVar(&cfg.Addr, "addr", envOr("LANE_ADDR", ":8080"), "HTTP listen address")
 	fs.StringVar(&cfg.Env, "env", envOr("LANE_ENV", "dev"), "Environment (dev|prod)")
+	fs.StringVar(&cfg.LogLevel, "log-level", envOr("LANE_LOG_LEVEL", "info"), "Log level (debug|info|warn|error)")
 	fs.StringVar(&cfg.DB, "db", envOr("LANE_DB", "data/lane.db"), "PostgreSQL URL (postgres://...) or SQLite file path")
 	fs.BoolVar(&cfg.Agent, "agent", envBool("LANE_AGENT"), "Run as outbound remote execution agent")
 	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
 	fs.StringVar(&cfg.AgentServer, "server", os.Getenv("LANE_AGENT_SERVER"), "Optional control plane URL override for -agent")
 	fs.StringVar(&cfg.AgentWorkDir, "work-dir", os.Getenv("LANE_AGENT_WORK_DIR"), "Optional project workspace directory for -agent")
+	fs.StringVar(&cfg.AgentCACert, "ca-cert", os.Getenv("LANE_AGENT_CA_CERT"), "Optional PEM CA certificate path for -agent HTTPS verification")
+	fs.BoolVar(&cfg.AgentInsecure, "insecure-skip-verify", envBool("LANE_AGENT_INSECURE"), "Skip TLS certificate verification for -agent (self-signed HTTPS)")
 	return cfg, fs.Parse(args)
 }
 
@@ -54,9 +60,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	var handler slog.Handler = slog.NewTextHandler(os.Stdout, nil)
+	opts := &slog.HandlerOptions{Level: parseLogLevel(cfg.LogLevel)}
+	var handler slog.Handler = slog.NewTextHandler(os.Stdout, opts)
 	if cfg.Env == "prod" {
-		handler = slog.NewJSONHandler(os.Stdout, nil)
+		handler = slog.NewJSONHandler(os.Stdout, opts)
 	}
 	slog.SetDefault(slog.New(handler))
 
@@ -65,10 +72,12 @@ func main() {
 
 	if cfg.Agent {
 		if err := provider.RunAgent(ctx, provider.AgentConfig{
-			Token:     cfg.AgentToken,
-			ServerURL: cfg.AgentServer,
-			WorkDir:   cfg.AgentWorkDir,
-			Version:   buildVersion(),
+			Token:              cfg.AgentToken,
+			ServerURL:          cfg.AgentServer,
+			WorkDir:            cfg.AgentWorkDir,
+			Version:            buildVersion(),
+			CACertPath:         cfg.AgentCACert,
+			InsecureSkipVerify: cfg.AgentInsecure,
 		}); err != nil {
 			slog.Error("agent exited", "err", err)
 			os.Exit(1)
@@ -138,6 +147,19 @@ func buildVersion() string {
 		}
 	}
 	return version
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func envOr(key, fallback string) string {

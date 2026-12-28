@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -31,20 +33,24 @@ const (
 	disconnectTimeout          = 3 * time.Second
 	maxConflictRetries         = 2
 	conflictRetryDelay         = 250 * time.Millisecond
+	probeStartupMaxRetries     = 5
+	probeStartupRetryInterval  = 2 * time.Second
 )
 
 type AgentConfig struct {
-	Token        string
-	ServerURL    string
-	WorkDir      string
-	Version      string
-	InstanceID   string
-	PollTimeout  time.Duration
-	HTTPClient   *http.Client
-	Capabilities []db.TargetType
-	AgentInfo    *db.TargetAgentInfo
-	ComposeExec  Executor
-	K8sExec      Executor
+	Token              string
+	ServerURL          string
+	WorkDir            string
+	Version            string
+	InstanceID         string
+	PollTimeout        time.Duration
+	CACertPath         string
+	InsecureSkipVerify bool
+	HTTPClient         *http.Client
+	Capabilities       []db.TargetType
+	AgentInfo          *db.TargetAgentInfo
+	ComposeExec        Executor
+	K8sExec            Executor
 }
 
 type wireCommand struct {
@@ -127,7 +133,7 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		info = *cfg.AgentInfo
 		caps = cfg.Capabilities
 	} else {
-		probedInfo, probedCaps := ProbeAgentEnvironment(ctx, ver, workDir)
+		probedInfo, probedCaps := probeAgentWithRetry(ctx, ver, workDir, cfg.Capabilities == nil)
 		info = probedInfo
 		if cfg.AgentInfo != nil {
 			info = *cfg.AgentInfo
@@ -152,7 +158,15 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: pollTimeout + 10*time.Second}
+		var closeClient func()
+		client, closeClient, err = newAgentHTTPClient(cfg.CACertPath, cfg.InsecureSkipVerify)
+		if err != nil {
+			return err
+		}
+		defer closeClient()
+	}
+	if cfg.InsecureSkipVerify {
+		slog.Warn("agent TLS certificate verification disabled via -insecure-skip-verify")
 	}
 
 	composeExec := cfg.ComposeExec
@@ -357,7 +371,10 @@ func (a *agentRunner) pollOnce(ctx context.Context) (*wireCommand, int, error) {
 		return nil, http.StatusBadRequest, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.serverURL+"/api/v1/agent/poll", bytes.NewReader(body))
+	reqCtx, cancel := context.WithTimeout(ctx, a.pollTimeout+10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.serverURL+"/api/v1/agent/poll", bytes.NewReader(body))
 	if err != nil {
 		return nil, http.StatusBadRequest, err
 	}
@@ -747,4 +764,51 @@ func readServerError(r io.Reader) string {
 		return "request rejected"
 	}
 	return msg
+}
+
+func probeAgentWithRetry(ctx context.Context, agentVersion, workDir string, retryIfEmpty bool) (db.TargetAgentInfo, []db.TargetType) {
+	info, caps := ProbeAgentEnvironment(ctx, agentVersion, workDir)
+	if !retryIfEmpty || len(caps) > 0 {
+		return info, caps
+	}
+	for attempt := 1; attempt <= probeStartupMaxRetries; attempt++ {
+		slog.Warn("no container runtime detected yet; retrying startup probe", "attempt", attempt, "max_attempts", probeStartupMaxRetries)
+		select {
+		case <-ctx.Done():
+			return info, caps
+		case <-time.After(probeStartupRetryInterval):
+		}
+		info, caps = ProbeAgentEnvironment(ctx, agentVersion, workDir)
+		if len(caps) > 0 {
+			return info, caps
+		}
+	}
+	return info, caps
+}
+
+func newAgentHTTPClient(caCertPath string, insecureSkipVerify bool) (*http.Client, func(), error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if caCertPath != "" || insecureSkipVerify {
+		tlsCfg := &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // explicit opt-in via -insecure-skip-verify
+		}
+		if caCertPath != "" {
+			pemBytes, err := os.ReadFile(caCertPath)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read ca cert %q: %w", caCertPath, err)
+			}
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				return nil, nil, fmt.Errorf("parse ca cert %q: no valid PEM certificates found", caCertPath)
+			}
+			tlsCfg.RootCAs = pool
+		}
+		tr.TLSClientConfig = tlsCfg
+	}
+	// Timeouts are enforced per-request via context so long-polls and short event POSTs do not share one limit.
+	return &http.Client{Transport: tr}, tr.CloseIdleConnections, nil
 }
