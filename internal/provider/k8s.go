@@ -26,21 +26,36 @@ const (
 )
 
 var clusterScopedK8sKinds = map[string]struct{}{
-	"namespace":                      {},
-	"node":                           {},
-	"clusterrole":                    {},
-	"clusterrolebinding":             {},
-	"persistentvolume":               {},
-	"storageclass":                   {},
-	"customresourcedefinition":       {},
-	"priorityclass":                  {},
-	"ingressclass":                   {},
-	"validatingwebhookconfiguration": {},
-	"mutatingwebhookconfiguration":   {},
-	"apiservice":                     {},
-	"csidriver":                      {},
-	"csinode":                        {},
-	"runtimeclass":                   {},
+	"namespace":                        {},
+	"node":                             {},
+	"clusterrole":                      {},
+	"clusterrolebinding":               {},
+	"persistentvolume":                 {},
+	"storageclass":                     {},
+	"customresourcedefinition":         {},
+	"priorityclass":                    {},
+	"ingressclass":                     {},
+	"validatingwebhookconfiguration":   {},
+	"mutatingwebhookconfiguration":     {},
+	"validatingadmissionpolicy":        {},
+	"validatingadmissionpolicybinding": {},
+	"mutatingadmissionpolicy":          {},
+	"mutatingadmissionpolicybinding":   {},
+	"certificatesigningrequest":        {},
+	"flowschema":                       {},
+	"prioritylevelconfiguration":       {},
+	"volumeattachment":                 {},
+	"ipaddress":                        {},
+	"servicecidr":                      {},
+	"tokenreview":                      {},
+	"subjectaccessreview":              {},
+	"selfsubjectaccessreview":          {},
+	"selfsubjectrulesreview":           {},
+	"componentstatus":                  {},
+	"apiservice":                       {},
+	"csidriver":                        {},
+	"csinode":                          {},
+	"runtimeclass":                     {},
 }
 
 type k8sWorkloadRef struct {
@@ -423,6 +438,9 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 			return preparedK8sBundle{}, errors.New("each kubernetes resource must declare apiVersion and kind")
 		}
 		kindLower := strings.ToLower(kind)
+		if kindLower == "list" || strings.HasSuffix(kindLower, "list") {
+			return preparedK8sBundle{}, fmt.Errorf("resource kind %q is not allowed; declare resources as separate YAML documents", kind)
+		}
 		if _, blocked := clusterScopedK8sKinds[kindLower]; blocked {
 			return preparedK8sBundle{}, fmt.Errorf("cluster-scoped resource kind %q is not allowed in project manifests", kind)
 		}

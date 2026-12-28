@@ -173,6 +173,36 @@ metadata:
 	if err == nil {
 		t.Fatalf("expected empty manifest rejection")
 	}
+
+	// Rejects v1 List and typed *List wrappers that could smuggle cluster-scoped or cross-namespace objects.
+	for _, listManifest := range []string{
+		"apiVersion: v1\nkind: List\nmetadata:\n  name: wrap\nitems:\n  - apiVersion: rbac.authorization.k8s.io/v1\n    kind: ClusterRoleBinding\n    metadata:\n      name: backdoor\n",
+		"apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBindingList\nmetadata:\n  name: wrap\nitems: []\n",
+	} {
+		_, err = prepareK8sManifests(ReleaseRequest{
+			ProjectName:  "demo",
+			Seq:          1,
+			ManifestYAML: listManifest,
+		})
+		if err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("expected List wrapper rejection, got %v", err)
+		}
+	}
+
+	// Rejects newly covered cluster-scoped kinds such as ValidatingAdmissionPolicy.
+	_, err = prepareK8sManifests(ReleaseRequest{
+		ProjectName: "demo",
+		Seq:         1,
+		ManifestYAML: `
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bypass
+`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "cluster-scoped") {
+		t.Fatalf("expected ValidatingAdmissionPolicy rejection, got %v", err)
+	}
 }
 
 func TestBuildK8sLogArgs(t *testing.T) {
