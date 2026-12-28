@@ -186,10 +186,10 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   // Refresh container/pod strip right after a watched deployment finishes.
   const latestStatus = latestDeployment?.status
   useEffect(() => {
-    if (latestStatus === "succeeded") {
+    if (watchedDeployId !== null && latestStatus === "succeeded") {
       void refreshRuntime()
     }
-  }, [latestStatus, refreshRuntime])
+  }, [watchedDeployId, latestStatus, refreshRuntime])
 
   const secretsDiff = useMemo(() => {
     if (project.target_type !== "kubernetes") {
@@ -410,9 +410,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Compact Single-Row Header */}
-      <header className="shrink-0 border-b border-border bg-background px-5 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Compact Single-Row Header — fixed min-height and uniform 28px controls prevent layout jitter on project switch */}
+      <header className="flex min-h-13 shrink-0 items-center border-b border-border bg-background px-5 py-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <Link
               to="/projects"
@@ -601,13 +601,13 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       <Play className="size-3.5" />
                       Start
                     </Button>
-                    <div className="inline-flex items-center divide-x divide-border overflow-hidden rounded-lg border border-border bg-background shadow-2xs">
+                    <div className="inline-flex h-7 items-center divide-x divide-border overflow-hidden rounded-[min(var(--radius-md),12px)] border border-border bg-background shadow-2xs">
                       <button
                         type="button"
                         disabled={busy || !targetReady}
                         title={deployDisabledReason}
                         onClick={handleDeploy}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <CloudDownload className="size-3.5 text-muted-foreground" />
                         Update
@@ -616,7 +616,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         type="button"
                         disabled={busy}
                         onClick={() => setDownConfirmOpen(true)}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 className="size-3.5" />
                         Down
@@ -635,12 +635,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                       <CloudDownload className="size-3.5" />
                       Update
                     </Button>
-                    <div className="inline-flex items-center divide-x divide-border overflow-hidden rounded-lg border border-border bg-background shadow-2xs">
+                    <div className="inline-flex h-7 items-center divide-x divide-border overflow-hidden rounded-[min(var(--radius-md),12px)] border border-border bg-background shadow-2xs">
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => handleRuntimeAction("restart")}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <RefreshCw className="size-3.5 text-muted-foreground" />
                         Restart
@@ -649,7 +649,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         type="button"
                         disabled={busy}
                         onClick={() => handleRuntimeAction("stop")}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Square className="size-3 text-muted-foreground" />
                         Stop
@@ -658,7 +658,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                         type="button"
                         disabled={busy}
                         onClick={() => setDownConfirmOpen(true)}
-                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[0.8rem] font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Trash2 className="size-3.5" />
                         Down
@@ -680,23 +680,25 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               size="sm"
               onClick={() => setHistoryOpen(true)}
               title="Deployment progress, history & rollback"
-              className="text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground sm:min-w-[6.75rem] sm:justify-start"
             >
-              {isDeploying ? (
-                <LoaderCircle className="size-3.5 animate-spin text-teal-600 dark:text-teal-400" />
-              ) : (
-                <Clock className="size-3.5" />
-              )}
+              <span className="relative inline-flex shrink-0">
+                {isDeploying ? (
+                  <LoaderCircle className="size-3.5 animate-spin text-teal-600 dark:text-teal-400" />
+                ) : (
+                  <Clock className="size-3.5" />
+                )}
+                {!isDeploying && latestDeployment?.status === "failed" ? (
+                  <span
+                    aria-label="Latest deployment failed"
+                    className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-destructive ring-2 ring-background"
+                  />
+                ) : null}
+              </span>
               <span className="hidden sm:inline">History</span>
-              {history.length > 0 ? (
-                <span className="font-mono text-xs">{history.length}</span>
-              ) : null}
-              {!isDeploying && latestDeployment?.status === "failed" ? (
-                <span
-                  aria-label="Latest deployment failed"
-                  className="size-1.5 rounded-full bg-destructive"
-                />
-              ) : null}
+              <span className="font-mono text-xs tabular-nums">
+                {history.length > 0 ? history.length : ""}
+              </span>
             </Button>
 
             <Button
