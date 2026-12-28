@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -557,4 +560,262 @@ func decodeTokenForTest(t *testing.T, tok string) (string, string) {
 		t.Fatalf("unmarshal token: %v", err)
 	}
 	return p.ServerURL, p.Secret
+}
+
+type slowInspectExecutor struct {
+	stubExecutor
+	canceled chan struct{}
+}
+
+func (e *slowInspectExecutor) InspectServices(ctx context.Context, _ provider.ActionRequest) ([]provider.ServiceRuntime, error) {
+	<-ctx.Done()
+	select {
+	case e.canceled <- struct{}{}:
+	default:
+	}
+	return nil, ctx.Err()
+}
+
+func TestRemoteAgentP2ProtocolCapabilitiesTLSAndCommands(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("agent-p2-secret", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+
+	hub := provider.NewAgentHub()
+	srv := server.New(database, nil, "test-agent-p2")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, secretKey, hub)
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+
+	// Self-signed HTTPS server to verify custom CA cert & InsecureSkipVerify paths.
+	tlsSrv := httptest.NewTLSServer(srv)
+	defer tlsSrv.Close()
+
+	caPath := filepath.Join(t.TempDir(), "lane-ca.pem")
+	caPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: tlsSrv.Certificate().Raw,
+	})
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatalf("write ca pem: %v", err)
+	}
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/targets", map[string]string{
+		"name":        "tls-edge",
+		"target_type": "docker_compose",
+		"server_url":  tlsSrv.URL,
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /targets = %d %s", rec.Code, rec.Body.String())
+	}
+	var targetResp struct {
+		Target target.TargetView `json:"target"`
+		Token  string            `json:"token"`
+	}
+	decodeJSON(t, rec, &targetResp)
+
+	slowExec := &slowInspectExecutor{canceled: make(chan struct{}, 1)}
+	aCtx, stopAgent := context.WithCancel(ctx)
+	defer stopAgent()
+	agentErrCh := make(chan error, 1)
+	go func() {
+		agentErrCh <- provider.RunAgent(aCtx, provider.AgentConfig{
+			Token:        targetResp.Token,
+			InstanceID:   "tls-node-1",
+			PollTimeout:  300 * time.Millisecond,
+			CACertPath:   caPath,
+			Capabilities: []db.TargetType{db.TargetTypeDockerCompose},
+			AgentInfo: &db.TargetAgentInfo{
+				Hostname:       "tls-host",
+				OS:             "linux",
+				Arch:           "amd64",
+				AgentVersion:   "v0.2.0",
+				RuntimeVersion: "Docker 28.0",
+				WorkDir:        t.TempDir(),
+			},
+			ComposeExec: slowExec,
+		})
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if hub.IsOnline(targetResp.Target.ID) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !hub.IsOnline(targetResp.Target.ID) {
+		t.Fatalf("agent failed to connect over HTTPS with custom CA cert")
+	}
+
+	// 1. Verify protocol_version and supported_commands negotiation (prune is NOT supported).
+	if got := hub.ProtocolVersion(targetResp.Target.ID); got != provider.AgentProtocolVersion {
+		t.Fatalf("ProtocolVersion = %d, want %d", got, provider.AgentProtocolVersion)
+	}
+	if !hub.SupportsCommand(targetResp.Target.ID, "system_info") || !hub.SupportsCommand(targetResp.Target.ID, "registry_test") {
+		t.Fatalf("expected system_info and registry_test to be supported")
+	}
+	if hub.SupportsCommand(targetResp.Target.ID, "prune") {
+		t.Fatalf("prune should NOT be advertised or supported")
+	}
+	if err := hub.Enqueue(targetResp.Target.ID, provider.AgentCommand{ID: "bad-prune", Kind: "prune"}, nil); err == nil {
+		t.Fatalf("expected Enqueue to reject unsupported command kind 'prune'")
+	}
+
+	// 2. Execute system_info remotely.
+	sysDone := make(chan provider.AgentEvent, 1)
+	if err := hub.Enqueue(targetResp.Target.ID, provider.AgentCommand{
+		ID:         "sysinfo-1",
+		Kind:       "system_info",
+		TimeoutSec: 5,
+	}, func(ev provider.AgentEvent) {
+		if ev.Done {
+			sysDone <- ev
+		}
+	}); err != nil {
+		t.Fatalf("enqueue system_info: %v", err)
+	}
+	select {
+	case ev := <-sysDone:
+		if ev.Error != "" {
+			t.Fatalf("system_info failed: %s", ev.Error)
+		}
+		var sys provider.SystemInfo
+		if err := json.Unmarshal(ev.Data, &sys); err != nil {
+			t.Fatalf("decode system_info: %v", err)
+		}
+		if sys.CPUs <= 0 || sys.DiskTotalBytes == 0 {
+			t.Fatalf("unexpected remote system_info: %+v", sys)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for system_info")
+	}
+
+	// 3. Execute registry_test remotely against a mock OCI v2 Basic-auth registry.
+	regSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if !ok || u != "alice" || p != "super-secret-pw" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="mock"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer regSrv.Close()
+
+	runRegistryTest := func(cmdID, pw string) provider.RegistryTestResult {
+		done := make(chan provider.AgentEvent, 1)
+		if err := hub.Enqueue(targetResp.Target.ID, provider.AgentCommand{
+			ID:         cmdID,
+			Kind:       "registry_test",
+			TimeoutSec: 10,
+			Payload: provider.RegistryAuth{
+				Server:     regSrv.URL,
+				Username:   "alice",
+				Password:   pw,
+				IsInsecure: true,
+			},
+		}, func(ev provider.AgentEvent) {
+			if ev.Done {
+				done <- ev
+			}
+		}); err != nil {
+			t.Fatalf("enqueue registry_test: %v", err)
+		}
+		select {
+		case ev := <-done:
+			if ev.Error != "" {
+				t.Fatalf("registry_test transport error: %s", ev.Error)
+			}
+			var res provider.RegistryTestResult
+			if err := json.Unmarshal(ev.Data, &res); err != nil {
+				t.Fatalf("decode registry_test result: %v", err)
+			}
+			return res
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for registry_test %s", cmdID)
+			return provider.RegistryTestResult{}
+		}
+	}
+
+	if res := runRegistryTest("reg-ok", "super-secret-pw"); !res.OK {
+		t.Fatalf("expected registry_test OK, got %+v", res)
+	}
+	if res := runRegistryTest("reg-fail", "wrong-pw-999"); res.OK || strings.Contains(res.Error, "wrong-pw-999") {
+		t.Fatalf("expected registry_test failure without leaking secret, got %+v", res)
+	}
+
+	// 4. Verify TimeoutSec enforces agent-side command timeout.
+	toDone := make(chan provider.AgentEvent, 1)
+	if err := hub.Enqueue(targetResp.Target.ID, provider.AgentCommand{
+		ID:         "timeout-inspect",
+		Kind:       "inspect",
+		TimeoutSec: 1,
+		Payload:    provider.ActionRequest{ProjectName: "demo", TargetType: db.TargetTypeDockerCompose},
+	}, func(ev provider.AgentEvent) {
+		if ev.Done {
+			toDone <- ev
+		}
+	}); err != nil {
+		t.Fatalf("enqueue slow inspect: %v", err)
+	}
+	select {
+	case <-slowExec.canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected TimeoutSec=1 to cancel slow inspect on agent")
+	}
+	select {
+	case ev := <-toDone:
+		if ev.Error == "" {
+			t.Fatalf("expected timeout error from slow inspect")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for timed-out inspect Done event")
+	}
+
+	// Graceful stop + verify InsecureSkipVerify also connects to self-signed HTTPS without CA file.
+	stopAgent()
+	if err := <-agentErrCh; err != nil {
+		t.Fatalf("graceful stop returned err: %v", err)
+	}
+
+	aCtx2, stopAgent2 := context.WithCancel(ctx)
+	defer stopAgent2()
+	go func() {
+		_ = provider.RunAgent(aCtx2, provider.AgentConfig{
+			Token:              targetResp.Token,
+			InstanceID:         "tls-node-insecure",
+			PollTimeout:        300 * time.Millisecond,
+			InsecureSkipVerify: true,
+			Capabilities:       []db.TargetType{db.TargetTypeDockerCompose},
+			AgentInfo:          &db.TargetAgentInfo{Hostname: "tls-host-2"},
+		})
+	}()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if hub.IsOnline(targetResp.Target.ID) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !hub.IsOnline(targetResp.Target.ID) {
+		t.Fatalf("agent failed to connect over self-signed HTTPS with InsecureSkipVerify=true")
+	}
 }

@@ -32,6 +32,7 @@ type ReleaseRequest struct {
 	Seq          int64             `json:"seq"`
 	Version      string            `json:"version"`
 	ManifestYAML string            `json:"manifest_yaml"`
+	Files        map[string]string `json:"files,omitempty"`
 	K8sNamespace string            `json:"k8s_namespace"`
 	EnvVars      map[string]string `json:"env_vars"`
 	Secrets      map[string]string `json:"secrets"`
@@ -56,7 +57,34 @@ type LogRequest struct {
 	K8sNamespace string            `json:"k8s_namespace"`
 	Service      string            `json:"service"`
 	Tail         int               `json:"tail"`
+	Follow       *bool             `json:"follow,omitempty"`
+	Since        string            `json:"since,omitempty"`
 	Secrets      map[string]string `json:"-"`
+}
+
+func (r LogRequest) ShouldFollow() bool {
+	return r.Follow == nil || *r.Follow
+}
+
+type SystemInfo struct {
+	Hostname       string    `json:"hostname"`
+	OS             string    `json:"os"`
+	Arch           string    `json:"arch"`
+	CPUs           int       `json:"cpus"`
+	MemTotalBytes  uint64    `json:"mem_total_bytes,omitempty"`
+	MemAvailBytes  uint64    `json:"mem_avail_bytes,omitempty"`
+	DiskPath       string    `json:"disk_path,omitempty"`
+	DiskTotalBytes uint64    `json:"disk_total_bytes,omitempty"`
+	DiskFreeBytes  uint64    `json:"disk_free_bytes,omitempty"`
+	WorkDir        string    `json:"work_dir,omitempty"`
+	RuntimeVersion string    `json:"runtime_version,omitempty"`
+	CollectedAt    time.Time `json:"collected_at"`
+}
+
+type RegistryTestResult struct {
+	OK     bool   `json:"ok"`
+	Server string `json:"server"`
+	Error  string `json:"error,omitempty"`
 }
 
 type PortMapping struct {

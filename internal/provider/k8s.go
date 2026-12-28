@@ -339,30 +339,44 @@ func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([
 }
 
 func (e *K8sExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error {
+	args := buildK8sLogArgs(req)
+	err := runStreamingCmd(ctx, "", nil, "", req.Secrets, onLine, "kubectl", args...)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func buildK8sLogArgs(req LogRequest) []string {
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	tail := req.Tail
 	if tail <= 0 || tail > 2000 {
 		tail = 200
 	}
 	args := []string{
-		"logs", "-f",
+		"logs",
 		"--tail=" + strconv.Itoa(tail),
 		"--timestamps",
 		"--prefix=true",
 		"--all-containers=true",
 		"-n", ns,
 	}
+	if req.ShouldFollow() {
+		args = append(args, "-f")
+	}
+	if since := strings.TrimSpace(req.Since); since != "" {
+		if _, err := time.Parse(time.RFC3339, since); err == nil {
+			args = append(args, "--since-time="+since)
+		} else {
+			args = append(args, "--since="+since)
+		}
+	}
 	if svc := strings.TrimSpace(req.Service); svc != "" {
 		args = append(args, svc)
 	} else {
 		args = append(args, "-l", k8sLabelProject+"="+req.ProjectName)
 	}
-
-	err := runStreamingCmd(ctx, "", nil, "", req.Secrets, onLine, "kubectl", args...)
-	if ctx.Err() != nil {
-		return nil
-	}
-	return err
+	return args
 }
 
 func (e *K8sExecutor) runKubectl(ctx context.Context, stdin string, secrets map[string]string, onLog func(string), args ...string) error {

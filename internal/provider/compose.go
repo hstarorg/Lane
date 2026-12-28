@@ -60,6 +60,10 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return fmt.Errorf("create project dir: %w", err)
 		}
+		cleanedFiles, err := validateProjectFiles(req.Files)
+		if err != nil {
+			return err
+		}
 		vars := mergedVars(req)
 		rendered := RenderTemplateVars(req.ManifestYAML, vars)
 		tmpCompose, err := writeTempFile(dir, ".compose-*.yaml", []byte(rendered))
@@ -84,7 +88,14 @@ func (e *ComposeExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepK
 		if err := os.Rename(tmpEnv, filepath.Join(dir, ".env")); err != nil {
 			return fmt.Errorf("commit .env: %w", err)
 		}
-		logLine("[prepare] wrote compose.yaml and .env (mode 0600)")
+		if err := writeProjectFiles(dir, cleanedFiles); err != nil {
+			return err
+		}
+		if len(cleanedFiles) > 0 {
+			logLine(fmt.Sprintf("[prepare] wrote compose.yaml, .env, and %d extra file(s) (mode 0600)", len(cleanedFiles)))
+		} else {
+			logLine("[prepare] wrote compose.yaml and .env (mode 0600)")
+		}
 		return nil
 
 	case "pull":
@@ -270,25 +281,35 @@ func ParseComposePSJSON(raw []byte) ([]ServiceRuntime, error) {
 
 func (e *ComposeExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error {
 	dir := e.projectDir(req.ProjectName)
+	args := buildComposeLogArgs(req)
+	err := e.runCmd(ctx, dirIfExists(dir), nil, req.Secrets, onLine, "docker", args...)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func buildComposeLogArgs(req LogRequest) []string {
 	tail := req.Tail
 	if tail <= 0 || tail > 2000 {
 		tail = 200
 	}
 	args := []string{
 		"compose", "-p", req.ProjectName, "logs",
-		"--follow",
 		"--tail", strconv.Itoa(tail),
 		"--timestamps",
 		"--no-color",
 	}
+	if req.ShouldFollow() {
+		args = append(args, "--follow")
+	}
+	if since := strings.TrimSpace(req.Since); since != "" {
+		args = append(args, "--since", since)
+	}
 	if svc := strings.TrimSpace(req.Service); svc != "" {
 		args = append(args, svc)
 	}
-	err := e.runCmd(ctx, dirIfExists(dir), nil, req.Secrets, onLine, "docker", args...)
-	if ctx.Err() != nil {
-		return nil
-	}
-	return err
+	return args
 }
 
 func dirIfExists(dir string) string {
@@ -469,6 +490,82 @@ func writeTempFile(dir, pattern string, data []byte) (string, error) {
 		return "", err
 	}
 	return name, nil
+}
+
+var reservedComposeFiles = map[string]struct{}{
+	"compose.yaml":        {},
+	"compose.yml":         {},
+	"docker-compose.yaml": {},
+	"docker-compose.yml":  {},
+	".env":                {},
+}
+
+func validateProjectFilePath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", errors.New("extra file path cannot be empty")
+	}
+	if strings.Contains(p, `\`) || strings.HasPrefix(p, "/") {
+		return "", fmt.Errorf("extra file path %q must be a relative slash path", raw)
+	}
+	clean := filepath.Clean(p)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || filepath.IsAbs(clean) {
+		return "", fmt.Errorf("extra file path %q escapes project directory", raw)
+	}
+	if _, reserved := reservedComposeFiles[strings.ToLower(clean)]; reserved {
+		return "", fmt.Errorf("extra file path %q conflicts with managed compose file", raw)
+	}
+	return clean, nil
+}
+
+func validateProjectFiles(files map[string]string) (map[string]string, error) {
+	if len(files) == 0 {
+		return nil, nil
+	}
+	cleaned := make(map[string]string, len(files))
+	for raw, content := range files {
+		rel, err := validateProjectFilePath(raw)
+		if err != nil {
+			return nil, err
+		}
+		cleaned[rel] = content
+	}
+	return cleaned, nil
+}
+
+func writeProjectFiles(projectDir string, files map[string]string) error {
+	if len(files) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	absBase, err := filepath.Abs(projectDir)
+	if err != nil {
+		return fmt.Errorf("resolve project dir: %w", err)
+	}
+	for _, rel := range keys {
+		dst := filepath.Join(absBase, rel)
+		if !strings.HasPrefix(dst, absBase+string(filepath.Separator)) {
+			return fmt.Errorf("extra file path %q escapes project directory", rel)
+		}
+		parent := filepath.Dir(dst)
+		if err := os.MkdirAll(parent, 0o750); err != nil {
+			return fmt.Errorf("create dir for %s: %w", rel, err)
+		}
+		tmp, err := writeTempFile(parent, ".lane-file-*", []byte(files[rel]))
+		if err != nil {
+			return fmt.Errorf("stage file %s: %w", rel, err)
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("commit file %s: %w", rel, err)
+		}
+	}
+	return nil
 }
 
 func mergedVars(req ReleaseRequest) map[string]string {

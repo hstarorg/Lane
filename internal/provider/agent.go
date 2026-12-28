@@ -68,6 +68,8 @@ func SupportedAgentCommands() []string {
 		"inspect",
 		"logs",
 		"cancel",
+		"registry_test",
+		"system_info",
 	}
 }
 
@@ -549,6 +551,45 @@ func (a *agentRunner) executeCommand(parentCtx, cmdCtx context.Context, cancelCm
 			finalEv.Error = err.Error()
 		}
 		a.reportFinal(parentCtx, finalEv)
+
+	case "registry_test":
+		var auth RegistryAuth
+		if err := json.Unmarshal(cmd.Payload, &auth); err != nil {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "invalid registry_test payload: " + err.Error(),
+				Done:      true,
+			})
+			return
+		}
+		normalized, normErr := NormalizeRegistryServer(auth.Server)
+		if normErr != nil {
+			normalized = strings.TrimSpace(auth.Server)
+		}
+		res := RegistryTestResult{
+			OK:     true,
+			Server: normalized,
+		}
+		if err := TestRegistryAuth(cmdCtx, auth); err != nil {
+			redact := MergeRedactSecrets(nil, []RegistryAuth{auth})
+			res.OK = false
+			res.Error = RedactSecrets(err.Error(), redact)
+		}
+		raw, _ := json.Marshal(res)
+		a.reportFinal(parentCtx, AgentEvent{
+			CommandID: cmd.ID,
+			Data:      raw,
+			Done:      true,
+		})
+
+	case "system_info":
+		sysInfo := CollectSystemInfo(a.info.WorkDir, a.info.RuntimeVersion)
+		raw, _ := json.Marshal(sysInfo)
+		a.reportFinal(parentCtx, AgentEvent{
+			CommandID: cmd.ID,
+			Data:      raw,
+			Done:      true,
+		})
 
 	default:
 		a.reportFinal(parentCtx, AgentEvent{

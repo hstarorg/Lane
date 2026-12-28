@@ -3,6 +3,7 @@ package provider
 import (
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,5 +172,21 @@ metadata:
 	})
 	if err == nil {
 		t.Fatalf("expected empty manifest rejection")
+	}
+}
+
+func TestBuildK8sLogArgs(t *testing.T) {
+	// Default Follow=nil + duration Since => -f and --since=10m.
+	args := buildK8sLogArgs(LogRequest{ProjectName: "demo", K8sNamespace: "prod", Tail: 100, Since: "10m"})
+	if !slices.Contains(args, "-f") || !slices.Contains(args, "--since=10m") || !slices.Contains(args, "--all-containers=true") {
+		t.Fatalf("unexpected k8s log args (duration): %v", args)
+	}
+
+	// Follow=false + RFC3339 Since + specific pod => no -f, uses --since-time.
+	noFollow := false
+	ts := "2026-12-28T01:00:00Z"
+	args = buildK8sLogArgs(LogRequest{ProjectName: "demo", Service: "demo-pod-1", Follow: &noFollow, Since: ts})
+	if slices.Contains(args, "-f") || !slices.Contains(args, "--since-time="+ts) || args[len(args)-1] != "demo-pod-1" {
+		t.Fatalf("unexpected k8s log args (rfc3339): %v", args)
 	}
 }

@@ -1,6 +1,9 @@
 package provider
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -81,5 +84,48 @@ func TestEvaluateComposeReadiness(t *testing.T) {
 	})
 	if ready || len(failed) != 2 || len(pending) != 0 {
 		t.Fatalf("expected 2 failed, got ready=%v failed=%+v pending=%+v", ready, failed, pending)
+	}
+}
+
+func TestValidateAndWriteProjectFiles(t *testing.T) {
+	for _, bad := range []string{"", "/etc/passwd", "../secret", "a/../../escape", `conf\nginx.conf`, "compose.yaml", "Compose.YML", ".env"} {
+		if _, err := validateProjectFilePath(bad); err == nil {
+			t.Fatalf("expected path %q to be rejected", bad)
+		}
+	}
+
+	dir := t.TempDir()
+	cleaned, err := validateProjectFiles(map[string]string{
+		"nginx.conf":        "server { listen 80; }",
+		"conf/sub/app.yaml": "port: 8080\n",
+	})
+	if err != nil {
+		t.Fatalf("validateProjectFiles: %v", err)
+	}
+	if err := writeProjectFiles(dir, cleaned); err != nil {
+		t.Fatalf("writeProjectFiles: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "conf", "sub", "app.yaml"))
+	if err != nil || string(raw) != "port: 8080\n" {
+		t.Fatalf("unexpected written file: %q err=%v", string(raw), err)
+	}
+}
+
+func TestBuildComposeLogArgsAndSystemInfo(t *testing.T) {
+	// Default Follow=nil => --follow included.
+	args := buildComposeLogArgs(LogRequest{ProjectName: "demo", Tail: 50, Service: "api", Since: "15m"})
+	if !slices.Contains(args, "--follow") || !slices.Contains(args, "--since") || !slices.Contains(args, "15m") || args[len(args)-1] != "api" {
+		t.Fatalf("unexpected default compose log args: %v", args)
+	}
+
+	noFollow := false
+	args = buildComposeLogArgs(LogRequest{ProjectName: "demo", Tail: 50, Follow: &noFollow})
+	if slices.Contains(args, "--follow") {
+		t.Fatalf("expected --follow omitted when Follow=false: %v", args)
+	}
+
+	sys := CollectSystemInfo(t.TempDir(), "Docker 28.0")
+	if sys.CPUs <= 0 || sys.OS == "" || sys.Arch == "" || sys.DiskTotalBytes == 0 {
+		t.Fatalf("unexpected CollectSystemInfo: %+v", sys)
 	}
 }
