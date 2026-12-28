@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { FitAddon } from "@xterm/addon-fit"
 import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
@@ -61,11 +61,11 @@ export default function ContainerTerminalDialog({
   const [sessionNonce, setSessionNonce] = useState(0)
   const [connState, setConnState] = useState<ConnState>("connecting")
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const hostRef = useRef<HTMLDivElement>(null)
+  // Callback ref state ensures effect runs once DialogPortal mounts the terminal container.
+  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    const host = hostRef.current
-    if (!service || !host) return
+    if (!service || !hostEl) return
 
     setConnState("connecting")
     setErrorMsg(null)
@@ -85,7 +85,8 @@ export default function ContainerTerminalDialog({
     })
     const fitAddon = new FitAddon()
     term.loadAddon(fitAddon)
-    term.open(host)
+    term.open(hostEl)
+    const focusRaf = window.requestAnimationFrame(() => term.focus())
 
     try {
       fitAddon.fit()
@@ -189,10 +190,11 @@ export default function ContainerTerminalDialog({
         // Ignore transient zero-size dialog frames.
       }
     })
-    ro.observe(host)
+    ro.observe(hostEl)
 
     return () => {
       closedByCleanup = true
+      window.cancelAnimationFrame(focusRaf)
       ro.disconnect()
       inputDisp.dispose()
       if (
@@ -203,7 +205,7 @@ export default function ContainerTerminalDialog({
       }
       term.dispose()
     }
-  }, [projectName, targetType, service, shell, sessionNonce])
+  }, [projectName, targetType, service, shell, sessionNonce, hostEl])
 
   const displayName = service
     ? targetType === "kubernetes"
@@ -287,7 +289,7 @@ export default function ContainerTerminalDialog({
         ) : null}
 
         <div
-          ref={hostRef}
+          ref={setHostEl}
           className="min-h-0 flex-1 overflow-hidden bg-zinc-950 p-2"
         />
       </DialogContent>
