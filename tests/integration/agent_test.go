@@ -839,4 +839,13 @@ func TestRemoteAgentP2ProtocolCapabilitiesTLSAndCommands(t *testing.T) {
 	if bigEvents.Code != http.StatusBadRequest {
 		t.Fatalf("oversized /agent/events batch = %d, want 400", bigEvents.Code)
 	}
+
+	// 6. Empty instance_id cannot bypass Claim conflict guard while an identified agent is online.
+	emptyIDPoll := doJSON(srv, http.MethodPost, "/api/v1/agent/poll", map[string]any{
+		"instance_id": "",
+		"timeout_ms":  50,
+	}, nil, map[string]string{"Authorization": "Bearer " + targetSecret})
+	if emptyIDPoll.Code != http.StatusConflict {
+		t.Fatalf("empty instance_id /agent/poll while active = %d, want 409", emptyIDPoll.Code)
+	}
 }

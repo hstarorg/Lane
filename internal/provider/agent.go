@@ -27,6 +27,7 @@ const (
 	maxEventBatchCount         = 32
 	maxEventBatchBytes         = 256 << 10 // 256 KiB per POST /agent/events (below server's 4 MiB BodyLimit)
 	maxEventLineBytes          = 64 << 10  // 64 KiB cap per log line
+	maxCommandPayloadBytes     = 8 << 20   // 8 MiB cap on decoded command response from server
 	eventBufferSize            = 512
 	eventPostTimeout           = 10 * time.Second
 	shutdownDrainTimeout       = 5 * time.Second
@@ -394,7 +395,7 @@ func (a *agentRunner) pollOnce(ctx context.Context) (*wireCommand, int, error) {
 		return nil, http.StatusNoContent, nil
 	case http.StatusOK:
 		var cmd wireCommand
-		if err := json.NewDecoder(resp.Body).Decode(&cmd); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandPayloadBytes)).Decode(&cmd); err != nil {
 			return nil, 0, fmt.Errorf("decode command: %w", err)
 		}
 		return &cmd, http.StatusOK, nil
@@ -788,7 +789,8 @@ func (a *agentRunner) postEvents(ctx context.Context, events []AgentEvent) (canc
 	var out struct {
 		Cancel bool `json:"cancel"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return out.Cancel, nil, nil
 }
 
