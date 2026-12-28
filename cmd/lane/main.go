@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/feature/project"
+	"github.com/hstarorg/lane/internal/feature/registry"
 	"github.com/hstarorg/lane/internal/feature/release"
 	"github.com/hstarorg/lane/internal/feature/target"
 	"github.com/hstarorg/lane/internal/provider"
@@ -25,25 +27,37 @@ import (
 var version = "dev"
 
 type Config struct {
-	Addr         string
-	Env          string
-	DB           string
-	Agent        bool
-	AgentToken   string
-	AgentServer  string
-	AgentWorkDir string
+	ShowVersion   bool
+	Addr          string
+	Env           string
+	LogLevel      string
+	DB            string
+	Agent         bool
+	AgentCheck    bool
+	AgentToken    string
+	AgentServer   string
+	AgentWorkDir  string
+	AgentHostname string
+	AgentCACert   string
+	AgentInsecure bool
 }
 
 func LoadConfig(args []string) (Config, error) {
 	fs := flag.NewFlagSet("lane", flag.ContinueOnError)
 	var cfg Config
+	fs.BoolVar(&cfg.ShowVersion, "version", false, "Print version and exit")
 	fs.StringVar(&cfg.Addr, "addr", envOr("LANE_ADDR", ":8080"), "HTTP listen address")
 	fs.StringVar(&cfg.Env, "env", envOr("LANE_ENV", "dev"), "Environment (dev|prod)")
+	fs.StringVar(&cfg.LogLevel, "log-level", envOr("LANE_LOG_LEVEL", "info"), "Log level (debug|info|warn|error)")
 	fs.StringVar(&cfg.DB, "db", envOr("LANE_DB", "data/lane.db"), "PostgreSQL URL (postgres://...) or SQLite file path")
 	fs.BoolVar(&cfg.Agent, "agent", envBool("LANE_AGENT"), "Run as outbound remote execution agent")
+	fs.BoolVar(&cfg.AgentCheck, "check", false, "Run a one-shot connectivity and capability check in -agent mode and exit")
 	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
 	fs.StringVar(&cfg.AgentServer, "server", os.Getenv("LANE_AGENT_SERVER"), "Optional control plane URL override for -agent")
 	fs.StringVar(&cfg.AgentWorkDir, "work-dir", os.Getenv("LANE_AGENT_WORK_DIR"), "Optional project workspace directory for -agent")
+	fs.StringVar(&cfg.AgentHostname, "hostname", os.Getenv("LANE_AGENT_HOSTNAME"), "Optional host/node name reported by -agent")
+	fs.StringVar(&cfg.AgentCACert, "ca-cert", os.Getenv("LANE_AGENT_CA_CERT"), "Optional PEM CA certificate path for -agent HTTPS verification")
+	fs.BoolVar(&cfg.AgentInsecure, "insecure-skip-verify", envBool("LANE_AGENT_INSECURE"), "Skip TLS certificate verification for -agent (self-signed HTTPS)")
 	return cfg, fs.Parse(args)
 }
 
@@ -53,9 +67,15 @@ func main() {
 		os.Exit(2)
 	}
 
-	var handler slog.Handler = slog.NewTextHandler(os.Stdout, nil)
+	if cfg.ShowVersion {
+		fmt.Printf("lane %s\n", buildVersion())
+		return
+	}
+
+	opts := &slog.HandlerOptions{Level: parseLogLevel(cfg.LogLevel)}
+	var handler slog.Handler = slog.NewTextHandler(os.Stdout, opts)
 	if cfg.Env == "prod" {
-		handler = slog.NewJSONHandler(os.Stdout, nil)
+		handler = slog.NewJSONHandler(os.Stdout, opts)
 	}
 	slog.SetDefault(slog.New(handler))
 
@@ -63,12 +83,23 @@ func main() {
 	defer stop()
 
 	if cfg.Agent {
-		if err := provider.RunAgent(ctx, provider.AgentConfig{
-			Token:     cfg.AgentToken,
-			ServerURL: cfg.AgentServer,
-			WorkDir:   cfg.AgentWorkDir,
-			Version:   buildVersion(),
-		}); err != nil {
+		agentCfg := provider.AgentConfig{
+			Token:              cfg.AgentToken,
+			ServerURL:          cfg.AgentServer,
+			WorkDir:            cfg.AgentWorkDir,
+			Hostname:           cfg.AgentHostname,
+			Version:            buildVersion(),
+			CACertPath:         cfg.AgentCACert,
+			InsecureSkipVerify: cfg.AgentInsecure,
+		}
+		if cfg.AgentCheck {
+			if err := provider.CheckAgent(ctx, agentCfg); err != nil {
+				slog.Error("agent check failed", "err", err)
+				os.Exit(1)
+			}
+			return
+		}
+		if err := provider.RunAgent(ctx, agentCfg); err != nil {
 			slog.Error("agent exited", "err", err)
 			os.Exit(1)
 		}
@@ -101,12 +132,13 @@ func main() {
 	logStream := release.NewLiveLogStream()
 	authSvc.SetSessionKickHook(logStream.KickSession)
 
-	targetSvc := target.NewService(database, hub)
+	targetSvc := target.NewService(database, secretKey, hub)
 	if err := targetSvc.EnsureLocalTargets(ctx); err != nil {
 		slog.Warn("probe local targets failed", "err", err)
 	}
 	projectSvc := project.NewService(database, secretKey, locker, hub, composeExec, k8sExec)
 	authSvc.SetSessionKickHook(projectSvc.KickSession)
+	registrySvc := registry.NewService(database, secretKey)
 	releaseSvc := release.NewService(database, secretKey, locker, hub, composeExec, k8sExec, logStream)
 	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {
 		slog.Warn("recover orphaned releases failed", "err", err)
@@ -114,6 +146,7 @@ func main() {
 
 	auth.RegisterRoutes(api, authSvc)
 	target.RegisterRoutes(api, targetSvc, authSvc)
+	registry.RegisterRoutes(api, registrySvc, authSvc)
 	project.RegisterRoutes(api, projectSvc, authSvc)
 	release.RegisterRoutes(api, releaseSvc, authSvc)
 
@@ -135,6 +168,19 @@ func buildVersion() string {
 		}
 	}
 	return version
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func envOr(key, fallback string) string {

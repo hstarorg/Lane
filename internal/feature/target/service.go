@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/errs"
 	"github.com/hstarorg/lane/internal/provider"
@@ -23,7 +24,10 @@ import (
 
 var targetNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$|^[a-z0-9]$`)
 
-const touchThrottleInterval = 30 * time.Second
+const (
+	touchThrottleInterval = 30 * time.Second
+	infoWriteMinInterval  = 5 * time.Second
+)
 
 type TargetView struct {
 	ID             int64              `json:"id"`
@@ -40,14 +44,16 @@ type TargetView struct {
 
 type Service struct {
 	db        *bun.DB
+	secretKey []byte
 	hub       *provider.AgentHub
 	mu        sync.Mutex
 	lastTouch map[int64]time.Time
 }
 
-func NewService(database *bun.DB, hub *provider.AgentHub) *Service {
+func NewService(database *bun.DB, secretKey []byte, hub *provider.AgentHub) *Service {
 	return &Service{
 		db:        database,
+		secretKey: secretKey,
 		hub:       hub,
 		lastTouch: make(map[int64]time.Time),
 	}
@@ -131,20 +137,65 @@ func (s *Service) Create(ctx context.Context, name string, targetType db.TargetT
 	if err != nil {
 		return TargetView{}, "", err
 	}
+	enc, err := s.encryptToken(serverURL, secret)
+	if err != nil {
+		return TargetView{}, "", err
+	}
 	now := time.Now().UTC()
 	row := &db.Target{
-		Name:       cleanName,
-		TargetType: targetType,
-		Mode:       db.TargetModeAgent,
-		TokenHash:  hashSecret(secret),
-		AgentInfo:  db.TargetAgentInfo{},
-		CreatedAt:  now,
-		UpdatedAt:  now,
+		Name:           cleanName,
+		TargetType:     targetType,
+		Mode:           db.TargetModeAgent,
+		TokenHash:      hashSecret(secret),
+		TokenEncrypted: enc,
+		AgentInfo:      db.TargetAgentInfo{},
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	if _, err := s.db.NewInsert().Model(row).Exec(ctx); err != nil {
 		return TargetView{}, "", db.WrapErr(err)
 	}
 	return s.toView(row), encodeAgentToken(serverURL, secret), nil
+}
+
+func (s *Service) GetToken(ctx context.Context, id int64, fallbackServerURL string) (TargetView, string, error) {
+	row, err := s.getActiveByID(ctx, id)
+	if err != nil {
+		return TargetView{}, "", err
+	}
+	if row.Mode == db.TargetModeLocal {
+		return TargetView{}, "", errs.Forbidden("built-in local targets do not use agent tokens")
+	}
+	if row.TokenEncrypted == "" {
+		return s.toView(row), "", nil
+	}
+	dec, err := crypto.DecryptSecrets(s.secretKey, row.TokenEncrypted)
+	if err != nil {
+		return TargetView{}, "", fmt.Errorf("decrypt agent token: %w", err)
+	}
+	secret := strings.TrimSpace(dec["secret"])
+	if secret == "" {
+		return s.toView(row), "", nil
+	}
+	serverURL := strings.TrimSpace(dec["server_url"])
+	if serverURL == "" {
+		serverURL = strings.TrimSpace(fallbackServerURL)
+	}
+	return s.toView(row), encodeAgentToken(serverURL, secret), nil
+}
+
+func (s *Service) encryptToken(serverURL, secret string) (string, error) {
+	if len(s.secretKey) == 0 {
+		return "", nil
+	}
+	enc, err := crypto.EncryptSecrets(s.secretKey, map[string]string{
+		"secret":     secret,
+		"server_url": strings.TrimRight(strings.TrimSpace(serverURL), "/"),
+	})
+	if err != nil {
+		return "", fmt.Errorf("encrypt agent token: %w", err)
+	}
+	return enc, nil
 }
 
 func (s *Service) Rename(ctx context.Context, id int64, newName string) (TargetView, error) {
@@ -180,9 +231,14 @@ func (s *Service) ResetToken(ctx context.Context, id int64, serverURL string) (T
 	if err != nil {
 		return TargetView{}, "", err
 	}
+	enc, err := s.encryptToken(serverURL, secret)
+	if err != nil {
+		return TargetView{}, "", err
+	}
 	row.TokenHash = hashSecret(secret)
+	row.TokenEncrypted = enc
 	row.UpdatedAt = time.Now().UTC()
-	if _, err := s.db.NewUpdate().Model(row).Column("token_hash", "updated_at").WherePK().Exec(ctx); err != nil {
+	if _, err := s.db.NewUpdate().Model(row).Column("token_hash", "token_encrypted", "updated_at").WherePK().Exec(ctx); err != nil {
 		return TargetView{}, "", db.WrapErr(err)
 	}
 	s.hub.Disconnect(row.ID)
@@ -212,7 +268,7 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 	now := time.Now().UTC()
 	if _, err := s.db.NewUpdate().
 		Model((*db.Target)(nil)).
-		Set("deleted_at = ?, updated_at = ?, token_hash = ''", now, now).
+		Set("deleted_at = ?, updated_at = ?, token_hash = '', token_encrypted = ''", now, now).
 		Where("id = ? AND deleted_at IS NULL", id).
 		Exec(ctx); err != nil {
 		return fmt.Errorf("soft delete target: %w", err)
@@ -241,11 +297,14 @@ func (s *Service) AuthenticateAgent(ctx context.Context, secret string) (*db.Tar
 
 func (s *Service) TouchAgent(ctx context.Context, target *db.Target, info *db.TargetAgentInfo) error {
 	now := time.Now().UTC()
-	infoChanged := info != nil && *info != (db.TargetAgentInfo{}) && *info != target.AgentInfo
+	infoChanged := info != nil && !info.IsZero() && !info.Equal(target.AgentInfo)
 
 	s.mu.Lock()
 	prev := s.lastTouch[target.ID]
-	needWrite := target.LastSeenAt == nil || infoChanged || now.Sub(prev) >= touchThrottleInterval
+	sincePrev := now.Sub(prev)
+	needWrite := target.LastSeenAt == nil ||
+		(infoChanged && (prev.IsZero() || sincePrev >= infoWriteMinInterval)) ||
+		sincePrev >= touchThrottleInterval
 	if needWrite {
 		s.lastTouch[target.ID] = now
 	}

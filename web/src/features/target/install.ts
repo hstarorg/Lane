@@ -45,10 +45,11 @@ export function buildInstallCommand(
     return `docker run -d \\
   --name lane-agent-${targetName} \\
   --restart unless-stopped \\
+  -e LANE_AGENT_TOKEN='${token}' \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v /var/lib/lane:/var/lib/lane \\
   ghcr.io/hstarorg/lane:latest \\
-  -agent -token '${token}'`
+  -agent`
   }
 
   return `kubectl apply -f - <<'EOF'
@@ -87,6 +88,8 @@ metadata:
   namespace: kube-system
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: lane-agent
@@ -106,6 +109,10 @@ spec:
                 secretKeyRef:
                   name: lane-agent-token
                   key: token
+            - name: LANE_AGENT_HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
 EOF`
 }
 

@@ -108,3 +108,30 @@ export function formatTargetType(type: TargetType): string {
 export function manifestFileName(type: TargetType): string {
   return type === "docker_compose" ? "compose.yaml" : "manifest.yaml"
 }
+
+function sameEnvRecord(
+  a: Record<string, string>,
+  b: Record<string, string>,
+): boolean {
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  return keysA.every((k) => Object.hasOwn(b, k) && a[k] === b[k])
+}
+
+export function hasUnappliedChanges(
+  project: Project,
+  active: Release | undefined,
+): boolean {
+  if (!active) return false
+  if (project.manifest_yaml !== active.snapshot_manifest) return true
+  if (project.target_id !== active.target_id) return true
+  if (
+    project.target_type === "kubernetes" &&
+    (project.k8s_namespace || "default") !==
+      (active.snapshot_k8s_namespace || "default")
+  ) {
+    return true
+  }
+  return !sameEnvRecord(project.env_vars, active.snapshot_env_vars)
+}

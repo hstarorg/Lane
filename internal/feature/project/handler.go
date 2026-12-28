@@ -126,11 +126,11 @@ func handleDelete(svc *Service) echo.HandlerFunc {
 func handleInspectRuntime(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
-		services, err := svc.InspectRuntime(c.Request().Context(), c.Param("name"))
+		snap, err := svc.InspectRuntime(c.Request().Context(), c.Param("name"))
 		if err != nil {
 			return err
 		}
-		return c.JSON(http.StatusOK, map[string]any{"services": services})
+		return c.JSON(http.StatusOK, snap)
 	}
 }
 

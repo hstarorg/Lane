@@ -1,6 +1,7 @@
 import { apiFetch } from "@/lib/api"
 import type {
   Project,
+  ProjectState,
   Release,
   ServiceRuntime,
   TargetSummary,
@@ -39,6 +40,14 @@ export async function renameTargetApi(
     },
   )
   return res.target
+}
+
+export function getTargetTokenApi(
+  targetId: number,
+): Promise<{ target: TargetSummary; token: string }> {
+  return apiFetch<{ target: TargetSummary; token: string }>(
+    `/api/v1/targets/${targetId}/token`,
+  )
 }
 
 export function resetTargetTokenApi(
@@ -109,7 +118,7 @@ export async function updateProjectApi(
 
 export async function runProjectActionApi(
   name: string,
-  action: "restart" | "stop" | "down",
+  action: "start" | "restart" | "stop" | "down",
 ): Promise<Project> {
   const res = await apiFetch<{ project: Project }>(
     `/api/v1/projects/${encodeURIComponent(name)}/actions/${action}`,
@@ -148,13 +157,16 @@ export async function listProjectReleasesApi(
 
 export async function createReleaseApi(
   projectName: string,
-  input: { version: string; note: string },
+  input: { version?: string; note?: string } = {},
 ): Promise<Release> {
   const res = await apiFetch<{ release: Release }>(
     `/api/v1/projects/${encodeURIComponent(projectName)}/releases`,
     {
       method: "POST",
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        version: input.version ?? "",
+        note: input.note ?? "",
+      }),
     },
   )
   return res.release
@@ -166,15 +178,21 @@ export function cancelReleaseApi(releaseId: number): Promise<void> {
   })
 }
 
-export async function getProjectRuntimeApi(
+export interface RuntimeSnapshot {
+  services: ServiceRuntime[]
+  state: ProjectState
+  target_name?: string
+  current_release_id: number | null
+}
+
+export function getProjectRuntimeApi(
   projectName: string,
   signal?: AbortSignal,
-): Promise<ServiceRuntime[]> {
-  const res = await apiFetch<{ services: ServiceRuntime[] }>(
+): Promise<RuntimeSnapshot> {
+  return apiFetch<RuntimeSnapshot>(
     `/api/v1/projects/${encodeURIComponent(projectName)}/runtime`,
     { signal },
   )
-  return res.services
 }
 
 export async function getProjectSecretsApi(

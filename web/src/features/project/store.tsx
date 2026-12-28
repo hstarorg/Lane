@@ -18,6 +18,7 @@ import {
   listRecentReleases,
   listTargets,
   renameTargetApi,
+  getTargetTokenApi,
   resetTargetTokenApi,
   runProjectActionApi,
   updateProjectApi,
@@ -32,6 +33,7 @@ import {
 import { starterManifest } from "./templates"
 import type {
   Project,
+  ProjectState,
   Release,
   ReleaseStatus,
   StepStatus,
@@ -87,6 +89,33 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       setLoading(false)
     }
   }, [])
+
+  const refreshTargets = useCallback(async () => {
+    const nextTargets = await listTargets()
+    setTargets(nextTargets)
+  }, [])
+
+  const syncProjectRuntimeState = useCallback(
+    (
+      projectName: string,
+      state: ProjectState,
+      currentReleaseId: number | null,
+    ) => {
+      setProjects((prev) => {
+        let changed = false
+        const next = prev.map((p) => {
+          if (p.name !== projectName) return p
+          if (p.state === state && p.current_release_id === currentReleaseId) {
+            return p
+          }
+          changed = true
+          return { ...p, state, current_release_id: currentReleaseId }
+        })
+        return changed ? next : prev
+      })
+    },
+    [],
+  )
 
   useEffect(() => {
     const controller = new AbortController()
@@ -288,7 +317,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   const triggerRelease = useCallback(
     async (
       projectName: string,
-      input: { version: string; note: string },
+      input: { version?: string; note?: string } = {},
     ): Promise<Release> => {
       const created = await createReleaseApi(projectName, input)
       setReleases((prev) => mergeReleases(prev, [created]))
@@ -313,7 +342,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
   const runRuntimeAction = useCallback(
     async (
       projectName: string,
-      action: "restart" | "stop" | "down",
+      action: "start" | "restart" | "stop" | "down",
     ): Promise<Project> => {
       const updated = await runProjectActionApi(projectName, action)
       setProjects((prev) =>
@@ -351,6 +380,12 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
     [],
   )
 
+  const getTargetToken = useCallback(
+    (targetId: number): Promise<{ target: TargetSummary; token: string }> =>
+      getTargetTokenApi(targetId),
+    [],
+  )
+
   const resetTargetToken = useCallback(
     async (
       targetId: number,
@@ -378,6 +413,8 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       refresh: () => refresh(),
+      refreshTargets,
+      syncProjectRuntimeState,
       loadProjectReleases,
       getProjectByName,
       getTargetById,
@@ -391,6 +428,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       deleteProject,
       createTarget,
       renameTarget,
+      getTargetToken,
       resetTargetToken,
       deleteTarget,
     }),
@@ -401,6 +439,8 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       loading,
       error,
       refresh,
+      refreshTargets,
+      syncProjectRuntimeState,
       loadProjectReleases,
       getProjectByName,
       getTargetById,
@@ -414,6 +454,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
       deleteProject,
       createTarget,
       renameTarget,
+      getTargetToken,
       resetTargetToken,
       deleteTarget,
     ],

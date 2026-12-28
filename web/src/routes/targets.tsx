@@ -5,8 +5,10 @@ export function TargetsRoute() {
   const {
     targets,
     projects,
+    refreshTargets,
     createTarget,
     renameTarget,
+    getTargetToken,
     resetTargetToken,
     deleteTarget,
   } = useProjectStore()
@@ -15,8 +17,10 @@ export function TargetsRoute() {
     <TargetsView
       targets={targets}
       projects={projects}
+      onRefreshTargets={refreshTargets}
       onCreateTarget={createTarget}
       onRenameTarget={renameTarget}
+      onGetToken={getTargetToken}
       onResetToken={resetTargetToken}
       onDeleteTarget={deleteTarget}
     />

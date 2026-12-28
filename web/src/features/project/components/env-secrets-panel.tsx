@@ -87,7 +87,7 @@ export function EnvSecretsPanel({
   onRevealSecrets,
   resetVersion,
 }: EnvSecretsPanelProps) {
-  const [envMode, setEnvMode] = useState<EditorMode>("form")
+  const [envMode, setEnvMode] = useState<EditorMode>("text")
   const [envText, setEnvText] = useState(() => formatDotEnv(envRows))
 
   const [secretMode, setSecretMode] = useState<EditorMode>("form")
@@ -269,10 +269,12 @@ export function EnvSecretsPanel({
   }
 
   return (
-    <div className="space-y-6">
-      <section className="space-y-3 border-t border-border pt-5">
+    <div className="space-y-4">
+      <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-medium text-foreground">Environment</h2>
+          <h2 className="text-xs font-medium text-muted-foreground">
+            Environment variables
+          </h2>
           <div className="flex items-center gap-1.5">
             <ModeToggle
               mode={envMode}
@@ -301,7 +303,7 @@ export function EnvSecretsPanel({
               value={envText}
               onChange={(e) => handleEnvTextChange(e.target.value)}
               spellCheck={false}
-              className="min-h-40 bg-background font-mono text-xs leading-relaxed"
+              className="min-h-28 bg-background font-mono text-xs leading-relaxed"
             />
             <p className="text-xs text-muted-foreground">
               One <span className="font-mono">KEY=value</span> per line. Blank
@@ -352,11 +354,13 @@ export function EnvSecretsPanel({
       </section>
 
       {targetType === "kubernetes" ? (
-        <section className="space-y-3 border-t border-border pt-5">
+        <section className="space-y-2.5 border-t border-border pt-4">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-medium text-foreground">Secrets</h2>
-              <p className="text-xs text-muted-foreground">
+              <h2 className="text-xs font-medium text-muted-foreground">
+                Secrets
+              </h2>
+              <p className="text-xs text-muted-foreground/80">
                 Encrypted at rest · masked in logs
               </p>
             </div>

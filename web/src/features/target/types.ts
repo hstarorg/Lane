@@ -9,6 +9,8 @@ export interface TargetAgentInfo {
   agent_version: string
   runtime_version: string
   work_dir: string
+  protocol_version?: number
+  supported_commands?: string[]
 }
 
 export interface TargetRecord {
@@ -34,8 +36,9 @@ export interface TargetProjectRef {
 }
 
 export interface IssuedAgentToken {
+  targetId: number
   targetName: string
   targetType: TargetType
-  reason: "created" | "reset"
+  reason: "created" | "view" | "reset"
   token: string
 }

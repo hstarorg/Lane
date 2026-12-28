@@ -224,6 +224,11 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 		unlock()
 		return ReleaseView{}, fmt.Errorf("decrypt project secrets: %w", err)
 	}
+	registries, err := s.loadRegistryAuths(ctx)
+	if err != nil {
+		unlock()
+		return ReleaseView{}, err
+	}
 
 	now := time.Now().UTC()
 	var rel *db.Release
@@ -289,7 +294,7 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 	s.cancels[rel.ID] = cancel
 	s.mu.Unlock()
 
-	go s.runRelease(runCtx, unlock, projectRow, targetRow, rel, steps, secrets)
+	go s.runRelease(runCtx, unlock, projectRow, targetRow, rel, steps, secrets, registries)
 
 	return toReleaseView(rel, targetRow.Name, steps), nil
 }
@@ -317,6 +322,29 @@ func (s *Service) Cancel(ctx context.Context, releaseID int64) error {
 	return nil
 }
 
+func (s *Service) loadRegistryAuths(ctx context.Context) ([]provider.RegistryAuth, error) {
+	var rows []db.Registry
+	if err := s.db.NewSelect().
+		Model(&rows).
+		OrderExpr("server ASC, id ASC").
+		Scan(ctx); err != nil {
+		return nil, fmt.Errorf("load registries: %w", err)
+	}
+	out := make([]provider.RegistryAuth, 0, len(rows))
+	for _, r := range rows {
+		dec, err := crypto.DecryptSecrets(s.secretKey, r.PasswordEncrypted)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt registry %s credentials: %w", r.Server, err)
+		}
+		out = append(out, provider.RegistryAuth{
+			Server:   r.Server,
+			Username: r.Username,
+			Password: dec["password"],
+		})
+	}
+	return out, nil
+}
+
 func (s *Service) runRelease(
 	ctx context.Context,
 	unlock func(),
@@ -325,6 +353,7 @@ func (s *Service) runRelease(
 	rel *db.Release,
 	steps []db.ReleaseStep,
 	secrets map[string]string,
+	registries []provider.RegistryAuth,
 ) {
 	defer func() {
 		s.mu.Lock()
@@ -356,6 +385,7 @@ func (s *Service) runRelease(
 		K8sNamespace: rel.SnapshotK8sNamespace,
 		EnvVars:      rel.SnapshotEnvVars,
 		Secrets:      secrets,
+		Registries:   registries,
 	}
 
 	var execImpl provider.Executor
@@ -510,8 +540,9 @@ func (s *Service) runRemoteStep(
 
 	doneCh := make(chan provider.AgentEvent, 1)
 	cmd := provider.AgentCommand{
-		ID:   cmdID,
-		Kind: "release_step",
+		ID:         cmdID,
+		Kind:       "release_step",
+		TimeoutSec: 300,
 		Payload: provider.ReleaseStepPayload{
 			StepKey: stepKey,
 			Request: req,
@@ -530,18 +561,32 @@ func (s *Service) runRemoteStep(
 	}); err != nil {
 		return err
 	}
+	defer s.hub.Unwatch(cmdID)
 
-	select {
-	case ev := <-doneCh:
-		if ev.Error != "" {
-			return errors.New(ev.Error)
+	stepTimeout := time.NewTimer(5 * time.Minute)
+	defer stepTimeout.Stop()
+	liveness := time.NewTicker(15 * time.Second)
+	defer liveness.Stop()
+
+	for {
+		select {
+		case ev := <-doneCh:
+			if ev.Error != "" {
+				return errors.New(ev.Error)
+			}
+			return nil
+		case <-ctx.Done():
+			s.hub.CancelCommand(cmdID)
+			return ctx.Err()
+		case <-stepTimeout.C:
+			s.hub.CancelCommand(cmdID)
+			return errors.New("remote agent timed out during step " + stepKey)
+		case <-liveness.C:
+			if !s.hub.IsOnline(targetID) {
+				s.hub.CancelCommand(cmdID)
+				return errors.New("target agent went offline during step " + stepKey)
+			}
 		}
-		return nil
-	case <-ctx.Done():
-		s.hub.CancelCommand(cmdID)
-		return ctx.Err()
-	case <-time.After(5 * time.Minute):
-		return errors.New("remote agent timed out during step " + stepKey)
 	}
 }
 

@@ -2,18 +2,26 @@ import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router"
 import {
   ArrowLeft,
+  Ban,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  CloudDownload,
   Info,
-  MoreHorizontal,
+  LoaderCircle,
+  Pencil,
   Play,
   RefreshCw,
   Rocket,
   RotateCcw,
   Save,
+  Settings,
   Square,
+  Terminal,
   Trash2,
+  X,
 } from "lucide-react"
-import { cn } from "cn"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Dialog,
@@ -23,13 +31,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { getProjectSecretsApi } from "../api"
@@ -41,13 +42,15 @@ import {
   type SecretRow,
 } from "./env-secrets-panel"
 import { ManifestEditor } from "./manifest-editor"
-import { ReleaseDialog } from "./release-dialog"
 import { ReleasesPanel } from "./releases-panel"
-import { RuntimePanel } from "./runtime-panel"
+import {
+  ALL_SERVICES,
+  ServiceStatusStrip,
+  WorkspaceTerminal,
+  useProjectRuntime,
+} from "./runtime-panel"
 import { ProjectStateBadge } from "./state-badge"
 import { TargetSelect } from "./target-select"
-
-type WorkspaceTab = "runtime" | "config" | "releases" | "settings"
 
 function envRecordToRows(env: Record<string, string>): EnvRow[] {
   return Object.entries(env).map(([key, value], idx) => ({
@@ -92,12 +95,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     () => targets.filter((t) => t.target_type === project.target_type),
     [targets, project.target_type],
   )
-  const releases = getProjectReleases(project.id)
-  const currentRelease = getCurrentRelease(project)
+  const history = getProjectReleases(project.id)
+  const currentDeployment = getCurrentRelease(project)
 
-  const [tab, setTab] = useState<WorkspaceTab>(() =>
-    project.state === "inactive" ? "config" : "runtime",
-  )
+  const [editing, setEditing] = useState(() => project.state === "inactive")
+  const [peekTerminalOpen, setPeekTerminalOpen] = useState(false)
+
   const [manifest, setManifest] = useState(project.manifest_yaml)
   const [envRows, setEnvRows] = useState<EnvRow[]>(() =>
     envRecordToRows(project.env_vars),
@@ -119,13 +122,57 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [releaseOpen, setReleaseOpen] = useState(false)
   const [downConfirmOpen, setDownConfirmOpen] = useState(false)
-  const [selectedReleaseId, setSelectedReleaseId] = useState<number | undefined>(
-    undefined,
-  )
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+
+  const [selectedService, setSelectedService] = useState<string>(ALL_SERVICES)
+  const [watchedDeployId, setWatchedDeployId] = useState<number | null>(null)
+  const [lastAutoOpenedDeployId, setLastAutoOpenedDeployId] = useState<
+    number | null
+  >(null)
+
+  const {
+    services: runtimeServices,
+    loading: runtimeLoading,
+    error: runtimeError,
+    refresh: refreshRuntime,
+  } = useProjectRuntime(project.name, project.state)
 
   const selectedTarget = compatibleTargets.find((t) => t.id === targetId)
+
+  const runningDeployment = useMemo(
+    () =>
+      history.find((r) => r.status === "pending" || r.status === "running") ??
+      null,
+    [history],
+  )
+
+  if (
+    runningDeployment !== null &&
+    runningDeployment.id !== lastAutoOpenedDeployId
+  ) {
+    setLastAutoOpenedDeployId(runningDeployment.id)
+    setWatchedDeployId(runningDeployment.id)
+    setHistoryOpen(true)
+    setEditing(false)
+  }
+
+  const latestDeployment = useMemo(() => {
+    if (runningDeployment) return runningDeployment
+    if (watchedDeployId !== null) {
+      return history.find((r) => r.id === watchedDeployId) ?? history[0] ?? null
+    }
+    return history[0] ?? null
+  }, [history, runningDeployment, watchedDeployId])
+
+  // Refresh container/pod strip right after a watched deployment finishes.
+  const latestStatus = latestDeployment?.status
+  useEffect(() => {
+    if (latestStatus === "succeeded") {
+      void refreshRuntime()
+    }
+  }, [latestStatus, refreshRuntime])
 
   const secretsDiff = useMemo(() => {
     if (project.target_type !== "kubernetes") {
@@ -168,23 +215,22 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     if (Object.keys(secretsDiff.set).length > 0) return true
     if (secretsDiff.remove.length > 0) return true
     return false
-  }, [
-    manifest,
-    targetId,
-    namespace,
-    envRows,
-    secretsDiff,
-    project,
-  ])
+  }, [manifest, targetId, namespace, envRows, secretsDiff, project])
 
   const deliveryChanged =
-    currentRelease !== undefined &&
-    (targetId !== currentRelease.target_id ||
+    currentDeployment !== undefined &&
+    (targetId !== currentDeployment.target_id ||
       (project.target_type === "kubernetes" &&
         (namespace.trim() || "default") !==
-          currentRelease.snapshot_k8s_namespace))
+          currentDeployment.snapshot_k8s_namespace))
 
-  const nextSeq = (releases[0]?.seq ?? 0) + 1
+  const isDeploying = runningDeployment !== null
+  const targetReady = Boolean(selectedTarget && selectedTarget.is_online)
+  const deployDisabledReason = !selectedTarget
+    ? "Select a target first"
+    : !selectedTarget.is_online
+      ? "Target is offline"
+      : undefined
 
   async function persistConfiguration() {
     const updated = await updateProjectConfig(project.name, {
@@ -238,40 +284,47 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     return loaded
   }
 
-  async function handleConfirmRelease(input: {
-    version: string
-    note: string
-  }) {
-    if (configDirty) return
+  async function handleDeploy() {
     setBusy(true)
     setActionError(null)
+    setNotice(null)
     try {
-      const created = await triggerRelease(project.name, input)
-      setSelectedReleaseId(created.id)
-      setTab("releases")
-      setNotice(`Release #${created.seq} (${created.version}) started.`)
+      if (configDirty) {
+        await persistConfiguration()
+      }
+      const created = await triggerRelease(project.name)
+      setWatchedDeployId(created.id)
+      setLastAutoOpenedDeployId(created.id)
+      setHistoryOpen(true)
+      setEditing(false)
+      setPeekTerminalOpen(false)
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to start release.",
+        err instanceof Error ? err.message : "Failed to start deployment.",
       )
     } finally {
       setBusy(false)
     }
   }
 
-  async function handleRuntimeAction(action: "restart" | "stop" | "down") {
+  async function handleRuntimeAction(
+    action: "start" | "restart" | "stop" | "down",
+  ) {
     setBusy(true)
     setActionError(null)
     try {
       await runRuntimeAction(project.name, action)
-      if (action === "restart") {
-        setNotice("Restarted running workloads in place.")
+      if (action === "start") {
+        setNotice("Started containers.")
+      } else if (action === "restart") {
+        setNotice("Restarted workloads in place.")
       } else if (action === "stop") {
-        setNotice("Stopped workloads. Release history and volumes preserved.")
+        setNotice("Stopped workloads. Volumes and configuration preserved.")
       } else {
         setDownConfirmOpen(false)
-        setNotice("Released runtime resources. Project is now inactive.")
+        setNotice("Removed containers and networks. Project is now inactive.")
       }
+      void refreshRuntime()
     } catch (err) {
       setDownConfirmOpen(false)
       setActionError(
@@ -282,24 +335,25 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     }
   }
 
-  async function handleCancelRelease(releaseId: number) {
+  async function handleCancelDeployment(deployId: number) {
     setActionError(null)
     try {
-      await cancelRelease(releaseId)
+      await cancelRelease(deployId)
       setNotice("Cancellation requested.")
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to cancel release.",
+        err instanceof Error ? err.message : "Failed to cancel deployment.",
       )
     }
   }
 
-  function handleLoadSnapshot(release: Release) {
-    setManifest(release.snapshot_manifest)
-    setEnvRows(envRecordToRows(release.snapshot_env_vars))
+  function handleLoadSnapshot(entry: Release) {
+    setManifest(entry.snapshot_manifest)
+    setEnvRows(envRecordToRows(entry.snapshot_env_vars))
     setPanelResetVersion((v) => v + 1)
-    setTab("config")
-    setNotice(`Loaded manifest from release #${release.seq} into the editor.`)
+    setHistoryOpen(false)
+    setEditing(true)
+    setNotice("Restored configuration snapshot into the editor.")
   }
 
   async function handleSaveDetails(e: FormEvent<HTMLFormElement>) {
@@ -311,6 +365,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         display_name: displayName.trim() || project.name,
         description: description.trim(),
       })
+      setSettingsOpen(false)
       setNotice("Project details updated.")
     } catch (err) {
       setActionError(
@@ -326,6 +381,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     setActionError(null)
     try {
       await deleteProject(project.name)
+      setSettingsOpen(false)
       await navigate("/projects", { replace: true })
     } catch (err) {
       setActionError(
@@ -335,19 +391,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
     }
   }
 
-  const releaseLabel =
-    project.state === "inactive"
-      ? "Deploy"
-      : project.state === "stopped"
-        ? "Start"
-        : "Release"
-
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Unified Compact Header + Tabs (1 divider line total) */}
-      <div className="shrink-0 border-b border-border bg-background px-6 pt-4">
+      {/* Compact Single-Row Header */}
+      <header className="shrink-0 border-b border-border bg-background px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <Link
               to="/projects"
               aria-label="Back to projects"
@@ -355,140 +404,329 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             >
               <ArrowLeft className="size-4" />
             </Link>
-            <h1 className="truncate text-lg font-semibold tracking-tight">
+            <h1 className="truncate text-base font-semibold tracking-tight">
               {project.display_name || project.name}
             </h1>
             <ProjectStateBadge state={project.state} />
-            {currentRelease ? (
+
+            {editing ? (
+              <div className="flex items-center gap-1.5">
+                {compatibleTargets.length === 0 ? (
+                  <Link
+                    to="/targets"
+                    className="rounded-md border border-dashed border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+                  >
+                    + Add target
+                  </Link>
+                ) : (
+                  <TargetSelect
+                    id="workspace-target"
+                    size="sm"
+                    targets={compatibleTargets}
+                    value={targetId}
+                    onChange={setTargetId}
+                    className="min-w-[130px] text-xs"
+                  />
+                )}
+
+                {project.target_type === "kubernetes" ? (
+                  <Input
+                    id="workspace-namespace"
+                    aria-label="Kubernetes namespace"
+                    value={namespace}
+                    onChange={(e) => setNamespace(e.target.value)}
+                    placeholder="default"
+                    className="h-7 w-28 bg-background font-mono text-xs"
+                  />
+                ) : null}
+              </div>
+            ) : selectedTarget ? (
               <span className="hidden font-mono text-xs text-muted-foreground sm:inline">
-                #{currentRelease.seq} · {currentRelease.version}
+                {selectedTarget.name}
+                {project.target_type === "kubernetes"
+                  ? `/${namespace.trim() || "default"}`
+                  : ""}
               </span>
             ) : null}
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="default"
-              disabled={configDirty || busy || project.target_id === null}
-              title={
-                configDirty
-                  ? "Save or cancel unsaved changes first"
-                  : project.target_id === null
-                    ? "Select a delivery target in Configuration first"
-                    : undefined
-              }
-              onClick={() => setReleaseOpen(true)}
-            >
-              {project.state === "stopped" ? (
-                <Play className="size-3.5" />
-              ) : (
-                <Rocket className="size-3.5" />
-              )}
-              {releaseLabel}
-            </Button>
-
-            {project.state !== "inactive" ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isDeploying ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setHistoryOpen(true)}
+                  title="View live deployment progress"
+                >
+                  <LoaderCircle className="size-3.5 animate-spin" />
+                  Deploying…
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleCancelDeployment(runningDeployment.id)}
+                >
+                  <Ban className="size-3.5" />
+                  Cancel
+                </Button>
+              </>
+            ) : editing ? (
+              <>
+                {configDirty ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      onClick={discardConfiguration}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      Discard
+                    </Button>
                     <Button
                       type="button"
                       variant="outline"
-                      size="icon"
-                      disabled={configDirty || busy}
-                      title={
-                        configDirty
-                          ? "Save or cancel unsaved changes first"
-                          : "Runtime actions"
-                      }
-                      aria-label="Runtime actions"
-                    />
-                  }
+                      size="sm"
+                      disabled={busy}
+                      onClick={saveConfiguration}
+                    >
+                      <Save className="size-3.5" />
+                      Save
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy || !targetReady}
+                      title={deployDisabledReason}
+                      onClick={handleDeploy}
+                    >
+                      <Rocket className="size-3.5" />
+                      Save &amp; Deploy
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    {project.state !== "inactive" ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setEditing(false)
+                          setPeekTerminalOpen(false)
+                        }}
+                      >
+                        <X className="size-3.5" />
+                        Close editor
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy || !targetReady}
+                      title={deployDisabledReason}
+                      onClick={handleDeploy}
+                    >
+                      {project.state === "inactive" ? (
+                        <>
+                          <Rocket className="size-3.5" />
+                          Deploy
+                        </>
+                      ) : (
+                        <>
+                          <CloudDownload className="size-3.5" />
+                          Update
+                        </>
+                      )}
+                    </Button>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setEditing(true)}
                 >
-                  <MoreHorizontal className="size-4" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44">
-                  {project.state === "running" ? (
-                    <>
-                      <DropdownMenuItem
-                        onClick={() => handleRuntimeAction("restart")}
-                      >
-                        <RefreshCw className="size-4" />
-                        Restart
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        onClick={() => handleRuntimeAction("stop")}
-                      >
-                        <Square className="size-4" />
-                        Stop
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                    </>
-                  ) : null}
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onClick={() => setDownConfirmOpen(true)}
+                  <Pencil className="size-3.5" />
+                  Edit
+                </Button>
+
+                {project.state === "inactive" ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || !targetReady}
+                    title={deployDisabledReason}
+                    onClick={handleDeploy}
                   >
-                    <Trash2 className="size-4" />
-                    Down (release)
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
+                    <Rocket className="size-3.5" />
+                    Deploy
+                  </Button>
+                ) : project.state === "stopped" ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy || !targetReady}
+                      title={deployDisabledReason}
+                      onClick={() =>
+                        project.target_type === "docker_compose"
+                          ? handleRuntimeAction("start")
+                          : handleDeploy()
+                      }
+                    >
+                      <Play className="size-3.5" />
+                      Start
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || !targetReady}
+                      title={deployDisabledReason}
+                      onClick={handleDeploy}
+                    >
+                      <CloudDownload className="size-3.5" />
+                      Update
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => setDownConfirmOpen(true)}
+                      className="text-destructive hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                      Down
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy || !targetReady}
+                      title={deployDisabledReason}
+                      onClick={handleDeploy}
+                    >
+                      <CloudDownload className="size-3.5" />
+                      Update
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => handleRuntimeAction("restart")}
+                    >
+                      <RefreshCw className="size-3.5" />
+                      Restart
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => handleRuntimeAction("stop")}
+                    >
+                      <Square className="size-3.5" />
+                      Stop
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => setDownConfirmOpen(true)}
+                      className="text-destructive hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                      Down
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+
+            <span
+              aria-hidden="true"
+              className="mx-0.5 hidden h-4 w-px bg-border sm:inline-block"
+            />
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setHistoryOpen(true)}
+              title="Deployment progress, history & rollback"
+              className="text-muted-foreground hover:text-foreground"
+            >
+              {isDeploying ? (
+                <LoaderCircle className="size-3.5 animate-spin text-teal-600 dark:text-teal-400" />
+              ) : (
+                <Clock className="size-3.5" />
+              )}
+              <span className="hidden sm:inline">History</span>
+              {history.length > 0 ? (
+                <span className="font-mono text-xs">{history.length}</span>
+              ) : null}
+              {!isDeploying && latestDeployment?.status === "failed" ? (
+                <span
+                  aria-label="Latest deployment failed"
+                  className="size-1.5 rounded-full bg-destructive"
+                />
+              ) : null}
+            </Button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Project settings"
+              title="Project settings"
+              onClick={() => setSettingsOpen(true)}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Settings className="size-4" />
+            </Button>
           </div>
         </div>
+      </header>
 
-        <div
-          role="tablist"
-          className="mt-3 -mb-px flex items-center gap-6"
-        >
-          {(
-            [
-              { id: "runtime", label: "Runtime" },
-              { id: "config", label: "Configuration" },
-              { id: "releases", label: `Releases (${releases.length})` },
-              { id: "settings", label: "Settings" },
-            ] as const
-          ).map((item) => {
-            const active = tab === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setTab(item.id)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 border-b-2 pb-2.5 text-sm font-medium transition-colors",
-                  active
-                    ? "border-foreground text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {item.label}
-                {item.id === "config" && configDirty ? (
-                  <span
-                    aria-label="Unsaved changes"
-                    className="size-1.5 rounded-full bg-amber-500"
-                  />
-                ) : null}
-              </button>
-            )
-          })}
+      {/* Banners (target-switch hint / errors / notices) */}
+      {deliveryChanged ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/40 px-5 py-1.5 text-xs text-muted-foreground">
+          <Info className="size-3.5 shrink-0" />
+          <span>
+            Target change applies on next deploy. Running workloads on{" "}
+            <span className="font-mono text-foreground">
+              {currentDeployment.target_name}
+              {project.target_type === "kubernetes"
+                ? `/${currentDeployment.snapshot_k8s_namespace}`
+                : ""}
+            </span>{" "}
+            stay untouched.
+          </span>
         </div>
-      </div>
+      ) : null}
 
       {actionError ? (
         <div
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-destructive/25 bg-destructive/10 px-6 py-2 text-sm text-destructive"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-destructive/25 bg-destructive/10 px-5 py-2 text-xs text-destructive"
         >
           <span>{actionError}</span>
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
+            className="underline underline-offset-2 opacity-80 hover:opacity-100"
           >
             Dismiss
           </button>
@@ -498,268 +736,221 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       {notice ? (
         <div
           role="status"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-6 py-2 text-sm text-teal-800 dark:text-teal-200"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-teal-600/20 bg-teal-600/10 px-5 py-2 text-xs text-teal-800 dark:text-teal-200"
         >
           <div className="flex items-center gap-2">
-            <Check className="size-4 shrink-0" />
+            <Check className="size-3.5 shrink-0" />
             <span>{notice}</span>
           </div>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-xs underline underline-offset-2 opacity-80 hover:opacity-100"
+            className="underline underline-offset-2 opacity-80 hover:opacity-100"
           >
             Dismiss
           </button>
         </div>
       ) : null}
 
-      {/* Full-Height Workspace Body */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {tab === "runtime" ? (
-          <RuntimePanel
-            projectName={project.name}
-            projectState={project.state}
-            targetType={project.target_type}
-          />
-        ) : null}
+      {/* Main Body: Spacious Full-Width Logs (default) OR Full-Width Editor (when editing) */}
+      {editing ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="grid min-h-0 flex-1 overflow-y-auto lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)] lg:divide-x lg:divide-border lg:overflow-hidden">
+            <div className="min-h-[320px] overflow-hidden lg:min-h-0">
+              <ManifestEditor
+                projectName={project.name}
+                targetType={project.target_type}
+                value={manifest}
+                onChange={setManifest}
+                dirty={manifest !== project.manifest_yaml}
+              />
+            </div>
 
-        {tab === "config" ? (
-          <div className="flex h-full min-h-0 flex-col overflow-hidden">
-            {configDirty ? (
-              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/25 bg-amber-500/10 px-6 py-2">
-                <span className="text-sm text-amber-800 dark:text-amber-200">
-                  Unsaved configuration changes — save or cancel before deploying
+            <div className="min-h-0 overflow-y-auto border-t border-border bg-background px-5 py-4 lg:border-t-0">
+              <EnvSecretsPanel
+                targetType={project.target_type}
+                envRows={envRows}
+                onEnvRowsChange={setEnvRows}
+                secretRows={secretRows}
+                serverSecrets={serverSecrets}
+                onSecretRowsChange={setSecretRows}
+                onRevealSecrets={handleRevealSecrets}
+                resetVersion={panelResetVersion}
+              />
+            </div>
+          </div>
+
+          {/* Optional full-width collapsible live terminal while editing running/stopped projects */}
+          {project.state !== "inactive" ? (
+            <div className="shrink-0 border-t border-border bg-zinc-950 text-zinc-200">
+              <button
+                type="button"
+                aria-expanded={peekTerminalOpen}
+                onClick={() => setPeekTerminalOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 bg-zinc-900/90 px-5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-zinc-100"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Terminal className="size-3.5 text-zinc-400" />
+                  <span>Live logs</span>
                 </span>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={discardConfiguration}
-                  >
-                    <RotateCcw className="size-3.5" />
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={busy}
-                    onClick={saveConfiguration}
-                  >
-                    <Save className="size-3.5" />
-                    {busy ? "Saving..." : "Save"}
-                  </Button>
+                {peekTerminalOpen ? (
+                  <ChevronDown className="size-3.5 text-zinc-400" />
+                ) : (
+                  <ChevronUp className="size-3.5 text-zinc-400" />
+                )}
+              </button>
+              {peekTerminalOpen ? (
+                <div className="h-60 overflow-hidden border-t border-zinc-800">
+                  <WorkspaceTerminal
+                    projectName={project.name}
+                    projectState={project.state}
+                    targetType={project.target_type}
+                    services={runtimeServices}
+                    selectedService={selectedService}
+                    onSelectedServiceChange={setSelectedService}
+                  />
                 </div>
-              </div>
-            ) : null}
-
-            <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)] lg:divide-x lg:divide-border">
-              <div className="min-h-0 overflow-hidden">
-                <ManifestEditor
-                  projectName={project.name}
-                  targetType={project.target_type}
-                  value={manifest}
-                  onChange={setManifest}
-                  dirty={manifest !== project.manifest_yaml}
-                />
-              </div>
-
-              <div className="min-h-0 overflow-y-auto px-5 py-5">
-                <section className="space-y-3 pb-5">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-medium text-foreground">
-                      Delivery
-                    </h2>
-                    <span className="text-xs text-muted-foreground">
-                      {formatTargetType(project.target_type)}
-                    </span>
-                  </div>
-
-                  <div className="space-y-3">
-                    <div className="space-y-1.5">
-                      <Label
-                        htmlFor="workspace-target"
-                        className="text-xs text-muted-foreground"
-                      >
-                        Target
-                      </Label>
-                      {compatibleTargets.length === 0 ? (
-                        <p className="rounded-lg border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-                          No matching target yet.{" "}
-                          <Link
-                            to="/targets"
-                            className="font-medium text-foreground underline underline-offset-2"
-                          >
-                            Add a target
-                          </Link>{" "}
-                          to deploy this project.
-                        </p>
-                      ) : (
-                        <TargetSelect
-                          id="workspace-target"
-                          targets={compatibleTargets}
-                          value={targetId}
-                          onChange={setTargetId}
-                          className="h-9 w-full"
-                        />
-                      )}
-                    </div>
-
-                    {project.target_type === "kubernetes" ? (
-                      <div className="space-y-1.5">
-                        <Label
-                          htmlFor="workspace-namespace"
-                          className="text-xs text-muted-foreground"
-                        >
-                          Namespace
-                        </Label>
-                        <Input
-                          id="workspace-namespace"
-                          value={namespace}
-                          onChange={(e) => setNamespace(e.target.value)}
-                          placeholder="default"
-                          className="h-9 bg-background font-mono text-sm"
-                        />
-                      </div>
-                    ) : null}
-
-                    {deliveryChanged ? (
-                      <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
-                        <Info className="mt-0.5 size-3.5 shrink-0" />
-                        <span>
-                          Applies on next release. Running workloads on{" "}
-                          <span className="font-mono text-foreground">
-                            {currentRelease.target_name}
-                            {project.target_type === "kubernetes"
-                              ? `/${currentRelease.snapshot_k8s_namespace}`
-                              : ""}
-                          </span>{" "}
-                          stay untouched.
-                        </span>
-                      </p>
-                    ) : null}
-                  </div>
-                </section>
-
-                <EnvSecretsPanel
-                  targetType={project.target_type}
-                  envRows={envRows}
-                  onEnvRowsChange={setEnvRows}
-                  secretRows={secretRows}
-                  serverSecrets={serverSecrets}
-                  onSecretRowsChange={setSecretRows}
-                  onRevealSecrets={handleRevealSecrets}
-                  resetVersion={panelResetVersion}
-                />
-              </div>
+              ) : null}
             </div>
-          </div>
-        ) : null}
-
-        {tab === "releases" ? (
-          <ReleasesPanel
-            releases={releases}
-            currentReleaseId={project.current_release_id}
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <ServiceStatusStrip
+            services={runtimeServices}
+            loading={runtimeLoading}
+            error={runtimeError}
             targetType={project.target_type}
-            initialSelectedId={selectedReleaseId}
-            onLoadSnapshot={handleLoadSnapshot}
-            onCancelRelease={handleCancelRelease}
+            projectState={project.state}
+            selectedService={selectedService}
+            onSelectServiceLogs={(filterKey) => {
+              setSelectedService((cur) =>
+                cur === filterKey ? ALL_SERVICES : filterKey,
+              )
+            }}
+            onRefresh={() => void refreshRuntime()}
           />
-        ) : null}
 
-        {tab === "settings" ? (
-          <div className="h-full overflow-y-auto px-8 py-6">
-            <div className="max-w-lg space-y-8">
-              <form onSubmit={handleSaveDetails} className="space-y-4">
-                <h2 className="text-base font-semibold">Project details</h2>
-                <div className="space-y-1.5">
-                  <Label htmlFor="settings-display-name">Display name</Label>
-                  <Input
-                    id="settings-display-name"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className="h-9"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="settings-description">Description</Label>
-                  <Input
-                    id="settings-description"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    className="h-9"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-4 pt-1 text-sm">
-                  <div>
-                    <div className="text-xs text-muted-foreground">
-                      Project identifier
-                    </div>
-                    <div className="mt-0.5 font-mono text-foreground">
-                      {project.name}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-muted-foreground">
-                      Orchestration type
-                    </div>
-                    <div className="mt-0.5 text-foreground">
-                      {formatTargetType(project.target_type)}
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <Button type="submit" size="sm">
-                    Save details
-                  </Button>
-                </div>
-              </form>
-
-              <section className="space-y-3 border-t border-border pt-6">
-                <h2 className="text-base font-semibold text-destructive">
-                  Delete project
-                </h2>
-                <p className="text-sm leading-relaxed text-muted-foreground">
-                  {project.state === "inactive"
-                    ? "Removes this project from the workspace list while keeping historical release records archived."
-                    : "Run Down first to release runtime resources before deleting this project."}
-                </p>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  disabled={project.state !== "inactive"}
-                  onClick={handleDeleteProject}
-                >
-                  Delete project
-                </Button>
-              </section>
-            </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <WorkspaceTerminal
+              projectName={project.name}
+              projectState={project.state}
+              targetType={project.target_type}
+              services={runtimeServices}
+              selectedService={selectedService}
+              onSelectedServiceChange={setSelectedService}
+            />
           </div>
-        ) : null}
-      </div>
+        </div>
+      )}
 
-      <ReleaseDialog
-        open={releaseOpen}
-        onOpenChange={setReleaseOpen}
-        project={project}
-        target={selectedTarget}
-        nextSeq={nextSeq}
-        onConfirm={handleConfirmRelease}
-      />
+      {/* Deployments & History Dialog */}
+      <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
+        <DialogContent className="flex h-[80vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
+          <div className="shrink-0 border-b border-border px-5 py-3.5 pr-12">
+            <DialogTitle>Deployments &amp; history</DialogTitle>
+            <DialogDescription className="mt-1">
+              Track live 5-step deployment progress, inspect past logs, or
+              restore an earlier snapshot into the editor.
+            </DialogDescription>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <ReleasesPanel
+              key={latestDeployment?.id ?? "empty"}
+              releases={history}
+              currentReleaseId={project.current_release_id}
+              targetType={project.target_type}
+              initialSelectedId={latestDeployment?.id}
+              onLoadSnapshot={handleLoadSnapshot}
+              onCancelRelease={handleCancelDeployment}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
 
+      {/* Settings Dialog */}
+      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Project settings</DialogTitle>
+            <DialogDescription>
+              Manage metadata or delete this project from the workspace.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveDetails} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-display-name">Display name</Label>
+              <Input
+                id="settings-display-name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="h-9"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="settings-description">Description</Label>
+              <Input
+                id="settings-description"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="h-9"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-4 rounded-lg border border-border bg-muted/25 p-3 text-xs">
+              <div>
+                <div className="text-muted-foreground">Identifier</div>
+                <div className="mt-0.5 font-mono text-foreground">
+                  {project.name}
+                </div>
+              </div>
+              <div>
+                <div className="text-muted-foreground">Type</div>
+                <div className="mt-0.5 text-foreground">
+                  {formatTargetType(project.target_type)}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" size="sm" disabled={busy}>
+                Save details
+              </Button>
+            </div>
+          </form>
+
+          <section className="space-y-2.5 border-t border-border pt-4">
+            <h3 className="text-sm font-semibold text-destructive">
+              Delete project
+            </h3>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {project.state === "inactive"
+                ? "Removes this project from the workspace list while keeping deployment history archived."
+                : "Run Down first to remove running containers or workloads before deleting this project."}
+            </p>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={busy || project.state !== "inactive"}
+              onClick={handleDeleteProject}
+            >
+              Delete project
+            </Button>
+          </section>
+        </DialogContent>
+      </Dialog>
+
+      {/* Down Confirmation Dialog */}
       <Dialog open={downConfirmOpen} onOpenChange={setDownConfirmOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Release runtime resources for {project.name}?
+              Take down {project.display_name || project.name}?
             </DialogTitle>
             <DialogDescription>
               {project.target_type === "docker_compose"
-                ? `Runs docker compose -p ${project.name} down --remove-orphans. Containers and networks are removed; named volumes and Lane project configuration are preserved.`
-                : `Removes managed Kubernetes resources labeled lane.io/project=${project.name} in namespace ${project.k8s_namespace}. PersistentVolumeClaims and Lane project configuration are preserved.`}
+                ? `Runs docker compose -p ${project.name} down --remove-orphans. Containers and networks are removed; named volumes and configuration are preserved.`
+                : `Removes managed Kubernetes resources labeled lane.io/project=${project.name} in namespace ${project.k8s_namespace}. PersistentVolumeClaims and configuration are preserved.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

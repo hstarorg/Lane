@@ -1,7 +1,12 @@
 package provider
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -16,6 +21,7 @@ import (
 type RuntimeAction string
 
 const (
+	ActionStart   RuntimeAction = "start"
 	ActionRestart RuntimeAction = "restart"
 	ActionStop    RuntimeAction = "stop"
 	ActionDown    RuntimeAction = "down"
@@ -28,9 +34,11 @@ type ReleaseRequest struct {
 	Seq          int64             `json:"seq"`
 	Version      string            `json:"version"`
 	ManifestYAML string            `json:"manifest_yaml"`
+	Files        map[string]string `json:"files,omitempty"`
 	K8sNamespace string            `json:"k8s_namespace"`
 	EnvVars      map[string]string `json:"env_vars"`
 	Secrets      map[string]string `json:"secrets"`
+	Registries   []RegistryAuth    `json:"registries,omitempty"`
 }
 
 type ReleaseStepPayload struct {
@@ -51,7 +59,34 @@ type LogRequest struct {
 	K8sNamespace string            `json:"k8s_namespace"`
 	Service      string            `json:"service"`
 	Tail         int               `json:"tail"`
+	Follow       *bool             `json:"follow,omitempty"`
+	Since        string            `json:"since,omitempty"`
 	Secrets      map[string]string `json:"-"`
+}
+
+func (r LogRequest) ShouldFollow() bool {
+	return r.Follow == nil || *r.Follow
+}
+
+type SystemInfo struct {
+	Hostname       string    `json:"hostname"`
+	OS             string    `json:"os"`
+	Arch           string    `json:"arch"`
+	CPUs           int       `json:"cpus"`
+	MemTotalBytes  uint64    `json:"mem_total_bytes,omitempty"`
+	MemAvailBytes  uint64    `json:"mem_avail_bytes,omitempty"`
+	DiskPath       string    `json:"disk_path,omitempty"`
+	DiskTotalBytes uint64    `json:"disk_total_bytes,omitempty"`
+	DiskFreeBytes  uint64    `json:"disk_free_bytes,omitempty"`
+	WorkDir        string    `json:"work_dir,omitempty"`
+	RuntimeVersion string    `json:"runtime_version,omitempty"`
+	CollectedAt    time.Time `json:"collected_at"`
+}
+
+type RegistryTestResult struct {
+	OK     bool   `json:"ok"`
+	Server string `json:"server"`
+	Error  string `json:"error,omitempty"`
 }
 
 type PortMapping struct {
@@ -107,18 +142,21 @@ func DetectLocalDocker(ctx context.Context) (db.TargetAgentInfo, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(probeCtx, "docker", "compose", "version", "--short").CombinedOutput()
+	out, err := newChildCommand(probeCtx, "docker", "compose", "version", "--short").CombinedOutput()
 	if err != nil {
 		return db.TargetAgentInfo{}, false
 	}
 	composeVer := strings.TrimSpace(string(out))
 
-	infoOut, err := exec.CommandContext(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput()
+	infoOut, err := newChildCommand(probeCtx, "docker", "info", "--format", "{{.ServerVersion}}\t{{.Name}}").CombinedOutput()
 	if err != nil {
 		return db.TargetAgentInfo{}, false
 	}
-	dockerVer := strings.TrimSpace(string(infoOut))
-	hostname, _ := os.Hostname()
+	dockerVer, dockerHost := parseDockerInfoOutput(string(infoOut))
+	hostname := dockerHost
+	if hostname == "" {
+		hostname, _ = os.Hostname()
+	}
 
 	return db.TargetAgentInfo{
 		Hostname:       hostname,
@@ -128,6 +166,15 @@ func DetectLocalDocker(ctx context.Context) (db.TargetAgentInfo, bool) {
 		RuntimeVersion: "Docker " + dockerVer + " · Compose " + composeVer,
 		WorkDir:        "data/projects",
 	}, true
+}
+
+func parseDockerInfoOutput(raw string) (serverVersion string, hostName string) {
+	line := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = strings.TrimSpace(line[:idx])
+	}
+	ver, host, _ := strings.Cut(line, "\t")
+	return strings.TrimSpace(ver), strings.TrimSpace(host)
 }
 
 func DetectLocalK8s() (db.TargetAgentInfo, bool) {
@@ -145,8 +192,11 @@ func DetectLocalK8s() (db.TargetAgentInfo, bool) {
 	}, true
 }
 
-func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (db.TargetAgentInfo, []db.TargetType) {
-	hostname, _ := os.Hostname()
+func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir, hostnameOverride string) (db.TargetAgentInfo, []db.TargetType) {
+	hostname := strings.TrimSpace(hostnameOverride)
+	if hostname == "" {
+		hostname, _ = os.Hostname()
+	}
 	info := db.TargetAgentInfo{
 		Hostname:     hostname,
 		OS:           runtime.GOOS,
@@ -160,13 +210,17 @@ func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (d
 	if dockerInfo, ok := DetectLocalDocker(ctx); ok {
 		caps = append(caps, db.TargetTypeDockerCompose)
 		runtimes = append(runtimes, dockerInfo.RuntimeVersion)
+		// Prefer the Docker daemon's host name over the container's random ID when running containerized.
+		if strings.TrimSpace(hostnameOverride) == "" && dockerInfo.Hostname != "" {
+			info.Hostname = dockerInfo.Hostname
+		}
 	}
 
 	inCluster := false
 	if _, err := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount/token"); err == nil {
 		inCluster = true
 	}
-	if inCluster || hasKubectl(ctx) {
+	if inCluster || hasConfiguredK8s(ctx) {
 		caps = append(caps, db.TargetTypeKubernetes)
 		if inCluster {
 			runtimes = append(runtimes, "Kubernetes (in-cluster)")
@@ -182,16 +236,69 @@ func ProbeAgentEnvironment(ctx context.Context, agentVersion, workDir string) (d
 	return info, caps
 }
 
-func hasKubectl(ctx context.Context) bool {
+func hasConfiguredK8s(ctx context.Context) bool {
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		return false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return exec.CommandContext(probeCtx, "kubectl", "version", "--client").Run() == nil
+	// Require a configured kubeconfig context so bundled kubectl in Docker-only containers does not advertise K8s.
+	out, err := newChildCommand(probeCtx, "kubectl", "config", "current-context").Output()
+	return err == nil && strings.TrimSpace(string(out)) != ""
 }
 
-var varExprRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+var (
+	varExprRe      = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}`)
+	projectSlugRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$`)
+	k8sNamespaceRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$|^[a-z0-9]$`)
+	logServiceRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$`)
+)
+
+func ValidateProjectName(name string) error {
+	if !projectSlugRe.MatchString(name) {
+		return fmt.Errorf("invalid project name %q", name)
+	}
+	return nil
+}
+
+func ValidateK8sNamespace(ns string) error {
+	trimmed := strings.TrimSpace(ns)
+	if trimmed == "" {
+		return nil
+	}
+	if !k8sNamespaceRe.MatchString(trimmed) {
+		return fmt.Errorf("invalid kubernetes namespace %q", ns)
+	}
+	return nil
+}
+
+func ValidateLogService(svc string) error {
+	trimmed := strings.TrimSpace(svc)
+	if trimmed == "" {
+		return nil
+	}
+	if !logServiceRe.MatchString(trimmed) {
+		return fmt.Errorf("invalid service or pod name %q", svc)
+	}
+	return nil
+}
+
+func ValidateLogSince(since string) error {
+	trimmed := strings.TrimSpace(since)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return errors.New("invalid log since value")
+	}
+	if _, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return nil
+	}
+	if d, err := time.ParseDuration(trimmed); err == nil && d > 0 {
+		return nil
+	}
+	return fmt.Errorf("invalid log since value %q", since)
+}
 
 func RenderTemplateVars(input string, vars map[string]string) string {
 	return varExprRe.ReplaceAllStringFunc(input, func(match string) string {
@@ -217,4 +324,71 @@ func RedactSecrets(text string, secrets map[string]string) string {
 		}
 	}
 	return out
+}
+
+func sanitizedChildEnv(base []string, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		// Never expose control-plane secrets (LANE_SECRET_KEY, LANE_AGENT_TOKEN, LANE_DB, etc.) to child CLIs.
+		if strings.HasPrefix(strings.ToUpper(key), "LANE_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, extra...)
+}
+
+func newChildCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = sanitizedChildEnv(os.Environ(), nil)
+	return cmd
+}
+
+func runStreamingCmd(
+	ctx context.Context,
+	dir string,
+	extraEnv []string,
+	stdin string,
+	secrets map[string]string,
+	onLog func(string),
+	name string,
+	args ...string,
+) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = sanitizedChildEnv(os.Environ(), extraEnv)
+	if stdin != "" {
+		cmd.Stdin = bytes.NewBufferString(stdin)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	var wg sync.WaitGroup
+	stream := func(r io.Reader) {
+		defer wg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
+		for sc.Scan() {
+			if onLog != nil {
+				onLog(RedactSecrets(sc.Text(), secrets))
+			}
+		}
+	}
+	wg.Add(2)
+	go stream(stdout)
+	go stream(stderr)
+	wg.Wait()
+	return cmd.Wait()
 }

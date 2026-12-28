@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
 import { useProjectStore } from "../store-context"
 import type { TargetType } from "../types"
 import { TargetSelect } from "./target-select"
@@ -135,17 +136,6 @@ export function CreateProjectDialog({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="project-description">Description</Label>
-            <Input
-              id="project-description"
-              placeholder="What this service runs (optional)"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              className="h-9"
-            />
-          </div>
-
-          <div className="space-y-1.5">
             <Label>Orchestration type</Label>
             <div className="grid grid-cols-2 gap-2.5">
               {(
@@ -190,8 +180,7 @@ export function CreateProjectDialog({
               })}
             </div>
             <p className="text-xs text-muted-foreground">
-              Orchestration type is fixed after creation to keep release
-              snapshots consistent.
+              Orchestration type is fixed after creation.
             </p>
           </div>
 
@@ -262,6 +251,23 @@ export function CreateProjectDialog({
                   : "manifest.yaml"}
               </span>
             </Label>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="project-description">
+              Description{" "}
+              <span className="font-normal text-muted-foreground">
+                (optional)
+              </span>
+            </Label>
+            <Textarea
+              id="project-description"
+              rows={3}
+              placeholder="What this service runs"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="resize-none"
+            />
           </div>
 
           {error ? (

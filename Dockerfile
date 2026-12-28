@@ -25,6 +25,6 @@ COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr
 ADD --chmod=755 https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl /usr/local/bin/kubectl
 COPY --from=go /lane /usr/local/bin/lane
 WORKDIR /var/lib/lane
-ENV LANE_ADDR=:80 LANE_ENV=prod LANE_DB=/var/lib/lane/lane.db
+ENV HOME=/root LANE_ADDR=:80 LANE_ENV=prod LANE_DB=/var/lib/lane/lane.db
 EXPOSE 80
 ENTRYPOINT ["/usr/local/bin/lane"]

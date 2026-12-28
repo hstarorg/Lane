@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { NavLink, Outlet, useLoaderData, useNavigate } from "react-router"
-import { ChevronDown, LogOut, Server, Settings } from "lucide-react"
+import { ChevronDown, Layers, LogOut, Server, Settings } from "lucide-react"
 import { cn } from "cn"
 import { ThemeToggle } from "@/components/theme-toggle"
 import { Button } from "@/components/ui/button"
@@ -8,7 +8,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { logout } from "@/features/auth/api"
@@ -41,39 +40,56 @@ function AppHeader({
     }
   }
 
+  const utilityLinkClass = ({ isActive }: { isActive: boolean }) =>
+    cn(
+      "inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors",
+      isActive
+        ? "bg-muted text-foreground"
+        : "text-muted-foreground/80 hover:bg-muted/50 hover:text-foreground",
+    )
+
   return (
     <header className="h-14 shrink-0 border-b border-border bg-background">
       <div className="flex h-full w-full items-center justify-between gap-4 px-5">
-        <div className="flex items-center gap-3">
-          <NavLink
-            to="/projects"
-            className="flex items-center gap-2.5 text-base font-semibold tracking-tight"
-          >
-            <LaneMark className="size-6" />
-            <span>Lane</span>
-          </NavLink>
-          {version ? (
-            <span className="hidden font-mono text-xs text-muted-foreground sm:inline">
-              {version}
-            </span>
-          ) : null}
+        <div className="flex min-w-0 items-center gap-5">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <NavLink
+              to="/projects"
+              className="flex items-center gap-2.5 text-base font-semibold tracking-tight"
+            >
+              <LaneMark className="size-6" />
+              <span>Lane</span>
+            </NavLink>
+            {version ? (
+              <span className="hidden font-mono text-xs text-muted-foreground md:inline">
+                {version}
+              </span>
+            ) : null}
+          </div>
+
+          <nav aria-label="Primary" className="flex items-center gap-1">
+            <NavLink
+              to="/projects"
+              className={({ isActive }) =>
+                cn(
+                  "inline-flex h-8 items-center gap-2 rounded-lg px-2.5 text-sm font-medium transition-colors",
+                  isActive
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
+                )
+              }
+            >
+              <Layers className="size-4" />
+              <span>Projects</span>
+            </NavLink>
+          </nav>
         </div>
 
-        <div className="flex items-center gap-2">
-          <NavLink
-            to="/targets"
-            className={({ isActive }) =>
-              cn(
-                "inline-flex h-8 items-center gap-2 rounded-lg px-2.5 text-sm font-medium transition-colors",
-                isActive
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
-              )
-            }
-          >
-            <Server className="size-4" />
-            <span>Targets</span>
-            <span className="font-mono text-xs text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-1">
+          <NavLink to="/targets" title="Targets" className={utilityLinkClass}>
+            <Server className="size-3.5" />
+            <span className="hidden sm:inline">Targets</span>
+            <span className="hidden font-mono text-[11px] text-muted-foreground/75 md:inline">
               {onlineCount}/{targets.length}
             </span>
             {hasOffline ? (
@@ -83,6 +99,13 @@ function AppHeader({
               />
             ) : null}
           </NavLink>
+
+          <NavLink to="/settings" title="Settings" className={utilityLinkClass}>
+            <Settings className="size-3.5" />
+            <span className="hidden sm:inline">Settings</span>
+          </NavLink>
+
+          <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
 
           <ThemeToggle />
 
@@ -100,12 +123,7 @@ function AppHeader({
               <span>{username}</span>
               <ChevronDown className="size-3.5 text-muted-foreground" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onClick={() => navigate("/settings")}>
-                <Settings className="size-4" />
-                Settings
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
+            <DropdownMenuContent align="end" className="w-40">
               <DropdownMenuItem
                 disabled={signingOut}
                 onClick={handleSignOut}

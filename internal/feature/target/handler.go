@@ -1,7 +1,10 @@
 package target
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -14,6 +17,16 @@ import (
 	"github.com/hstarorg/lane/internal/feature/auth"
 	"github.com/hstarorg/lane/internal/provider"
 	"github.com/labstack/echo/v5"
+)
+
+const (
+	maxAgentPollBodyBytes       = 32 << 10 // 32 KiB
+	maxAgentEventsBodyBytes     = 1 << 20  // 1 MiB
+	maxAgentDisconnectBodyBytes = 4 << 10  // 4 KiB
+	maxAgentEventsPerBatch      = 256
+	maxAgentSupportedCommands   = 64
+	maxAgentMetaFieldLen        = 256
+	maxAgentCommandKindLen      = 64
 )
 
 type createTargetRequest struct {
@@ -36,20 +49,27 @@ type targetTokenResponse struct {
 }
 
 type pollRequest struct {
-	InstanceID   string              `json:"instance_id"`
-	Capabilities []db.TargetType     `json:"capabilities"`
-	AgentInfo    *db.TargetAgentInfo `json:"agent_info"`
-	TimeoutMS    int                 `json:"timeout_ms"`
+	InstanceID        string              `json:"instance_id"`
+	ProtocolVersion   int                 `json:"protocol_version"`
+	SupportedCommands []string            `json:"supported_commands"`
+	Capabilities      []db.TargetType     `json:"capabilities"`
+	AgentInfo         *db.TargetAgentInfo `json:"agent_info"`
+	TimeoutMS         int                 `json:"timeout_ms"`
 }
 
 type eventsRequest struct {
 	Events []provider.AgentEvent `json:"events"`
 }
 
+type disconnectRequest struct {
+	InstanceID string `json:"instance_id"`
+}
+
 func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot := api.Group("/targets", auth.RequireAuth(authSvc))
 	prot.GET("", handleList(svc))
 	prot.POST("", handleCreate(svc))
+	prot.GET("/:id/token", handleGetToken(svc))
 	prot.PATCH("/:id", handleRename(svc))
 	prot.POST("/:id/reset-token", handleResetToken(svc))
 	prot.DELETE("/:id", handleDelete(svc))
@@ -57,6 +77,7 @@ func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	agent := api.Group("/agent")
 	agent.POST("/poll", handleAgentPoll(svc))
 	agent.POST("/events", handleAgentEvents(svc))
+	agent.POST("/disconnect", handleAgentDisconnect(svc))
 }
 
 func handleList(svc *Service) echo.HandlerFunc {
@@ -107,6 +128,21 @@ func handleRename(svc *Service) echo.HandlerFunc {
 	}
 }
 
+func handleGetToken(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		id, err := parseID(c.Param("id"))
+		if err != nil {
+			return err
+		}
+		view, token, err := svc.GetToken(c.Request().Context(), id, requestOrigin(c))
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, targetTokenResponse{Target: view, Token: token})
+	}
+}
+
 func handleResetToken(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		id, err := parseID(c.Param("id"))
@@ -150,13 +186,34 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 			return err
 		}
 		var req pollRequest
-		_ = c.Bind(&req)
+		if err := bindLimitedJSON(c, &req, maxAgentPollBodyBytes, true); err != nil {
+			return err
+		}
 		if req.Capabilities != nil && !slices.Contains(req.Capabilities, t.TargetType) {
 			return errs.BadRequest(fmt.Sprintf("agent capability mismatch: target %q requires %s", t.Name, t.TargetType))
 		}
-		if err := svc.Hub().Claim(t.ID, strings.TrimSpace(req.InstanceID)); err != nil {
+		instanceID := truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen)
+		if err := svc.Hub().Claim(t.ID, instanceID); err != nil {
 			return err
 		}
+		protoVer := req.ProtocolVersion
+		supported := sanitizeSupportedCommands(req.SupportedCommands)
+		if req.AgentInfo != nil {
+			sanitizeAgentInfo(req.AgentInfo)
+			if protoVer == 0 {
+				protoVer = req.AgentInfo.ProtocolVersion
+			}
+			if len(supported) == 0 {
+				supported = req.AgentInfo.SupportedCommands
+			}
+			if req.AgentInfo.ProtocolVersion == 0 {
+				req.AgentInfo.ProtocolVersion = protoVer
+			}
+			if len(supported) > 0 {
+				req.AgentInfo.SupportedCommands = supported
+			}
+		}
+		svc.Hub().SetAgentMeta(t.ID, protoVer, supported)
 		if err := svc.TouchAgent(c.Request().Context(), t, req.AgentInfo); err != nil {
 			return err
 		}
@@ -184,17 +241,96 @@ func handleAgentEvents(svc *Service) echo.HandlerFunc {
 		}
 		svc.Hub().TouchLease(t.ID)
 		var req eventsRequest
-		if err := c.Bind(&req); err != nil {
-			return errs.BadRequest("invalid JSON request body")
+		if err := bindLimitedJSON(c, &req, maxAgentEventsBodyBytes, false); err != nil {
+			return err
+		}
+		if len(req.Events) > maxAgentEventsPerBatch {
+			return errs.BadRequest("too many agent events in batch")
 		}
 		canceled := false
 		for _, ev := range req.Events {
-			if svc.Hub().ReportEvent(ev) {
+			if svc.Hub().ReportEvent(t.ID, ev) {
 				canceled = true
 			}
 		}
 		return c.JSON(http.StatusOK, map[string]bool{"cancel": canceled})
 	}
+}
+
+func handleAgentDisconnect(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		secret := extractBearer(c.Request().Header.Get("Authorization"))
+		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
+		if err != nil {
+			return err
+		}
+		var req disconnectRequest
+		if err := bindLimitedJSON(c, &req, maxAgentDisconnectBodyBytes, true); err != nil {
+			return err
+		}
+		svc.Hub().DisconnectInstance(t.ID, truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen))
+		return c.NoContent(http.StatusNoContent)
+	}
+}
+
+func bindLimitedJSON(c *echo.Context, dst any, maxBytes int64, allowEmpty bool) error {
+	r := http.MaxBytesReader(c.Response(), c.Request().Body, maxBytes)
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) && allowEmpty {
+			return nil
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return &errs.Error{
+				HTTPStatus: http.StatusRequestEntityTooLarge,
+				Code:       "payload_too_large",
+				Message:    "request body too large",
+			}
+		}
+		return errs.BadRequest("invalid JSON request body")
+	}
+	return nil
+}
+
+func sanitizeAgentInfo(info *db.TargetAgentInfo) {
+	info.Hostname = truncateString(strings.TrimSpace(info.Hostname), maxAgentMetaFieldLen)
+	info.OS = truncateString(strings.TrimSpace(info.OS), maxAgentMetaFieldLen)
+	info.Arch = truncateString(strings.TrimSpace(info.Arch), maxAgentMetaFieldLen)
+	info.AgentVersion = truncateString(strings.TrimSpace(info.AgentVersion), maxAgentMetaFieldLen)
+	info.RuntimeVersion = truncateString(strings.TrimSpace(info.RuntimeVersion), maxAgentMetaFieldLen)
+	info.WorkDir = truncateString(strings.TrimSpace(info.WorkDir), maxAgentMetaFieldLen)
+	info.SupportedCommands = sanitizeSupportedCommands(info.SupportedCommands)
+}
+
+func sanitizeSupportedCommands(cmds []string) []string {
+	if len(cmds) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(cmds), maxAgentSupportedCommands))
+	seen := make(map[string]struct{}, min(len(cmds), maxAgentSupportedCommands))
+	for _, raw := range cmds {
+		kind := truncateString(strings.TrimSpace(raw), maxAgentCommandKindLen)
+		if kind == "" {
+			continue
+		}
+		if _, dup := seen[kind]; dup {
+			continue
+		}
+		seen[kind] = struct{}{}
+		out = append(out, kind)
+		if len(out) >= maxAgentSupportedCommands {
+			break
+		}
+	}
+	return out
+}
+
+func truncateString(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
 }
 
 func parseID(raw string) (int64, error) {

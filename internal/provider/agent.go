@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -20,24 +22,58 @@ import (
 	"github.com/hstarorg/lane/internal/db"
 )
 
+const (
+	maxConcurrentAgentCommands   = 16
+	maxConcurrentAgentLogStreams = 8
+	maxEventBatchCount           = 32
+	maxEventBatchBytes         = 256 << 10 // 256 KiB per POST /agent/events (below server's 4 MiB BodyLimit)
+	maxEventLineBytes          = 64 << 10  // 64 KiB cap per log line
+	maxCommandPayloadBytes     = 8 << 20   // 8 MiB cap on decoded command response from server
+	eventBufferSize            = 512
+	eventPostTimeout           = 10 * time.Second
+	shutdownDrainTimeout       = 5 * time.Second
+	disconnectTimeout          = 3 * time.Second
+	maxConflictRetries         = 2
+	conflictRetryDelay         = 250 * time.Millisecond
+	probeStartupMaxRetries     = 5
+	probeStartupRetryInterval  = 2 * time.Second
+)
+
 type AgentConfig struct {
-	Token        string
-	ServerURL    string
-	WorkDir      string
-	Version      string
-	InstanceID   string
-	PollTimeout  time.Duration
-	HTTPClient   *http.Client
-	Capabilities []db.TargetType
-	AgentInfo    *db.TargetAgentInfo
-	ComposeExec  Executor
-	K8sExec      Executor
+	Token              string
+	ServerURL          string
+	WorkDir            string
+	Hostname           string
+	Version            string
+	InstanceID         string
+	PollTimeout        time.Duration
+	CACertPath         string
+	InsecureSkipVerify bool
+	HTTPClient         *http.Client
+	Capabilities       []db.TargetType
+	AgentInfo          *db.TargetAgentInfo
+	ComposeExec        Executor
+	K8sExec            Executor
 }
 
 type wireCommand struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Payload json.RawMessage `json:"payload"`
+	ID         string          `json:"id"`
+	Kind       string          `json:"kind"`
+	TimeoutSec int             `json:"timeout_sec,omitempty"`
+	Payload    json.RawMessage `json:"payload"`
+}
+
+// SupportedAgentCommands returns the command kinds implemented by this agent binary.
+func SupportedAgentCommands() []string {
+	return []string{
+		"release_step",
+		"action",
+		"inspect",
+		"logs",
+		"cancel",
+		"registry_test",
+		"system_info",
+	}
 }
 
 func DecodeAgentToken(raw string) (serverURL string, secret string, err error) {
@@ -63,16 +99,153 @@ func DecodeAgentToken(raw string) (serverURL string, secret string, err error) {
 }
 
 func RunAgent(ctx context.Context, cfg AgentConfig) error {
-	tokServer, secret, err := DecodeAgentToken(cfg.Token)
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+
+	a, closeClient, err := newAgentRunner(runCtx, cfg, stopRun, true)
 	if err != nil {
 		return err
+	}
+	defer closeClient()
+
+	slog.Info("lane agent started",
+		"server", a.serverURL,
+		"hostname", a.info.Hostname,
+		"capabilities", a.caps,
+		"work_dir", a.info.WorkDir,
+		"instance_id", a.instanceID,
+	)
+
+	backoff := 500 * time.Millisecond
+	conflictAttempts := 0
+	everConnected := false
+	connected := false
+	var exitErr error
+
+pollLoop:
+	for {
+		if runCtx.Err() != nil {
+			exitErr = a.getAuthErr()
+			break
+		}
+		cmd, status, err := a.pollOnce(runCtx)
+		if err != nil {
+			connected = false
+			if runCtx.Err() != nil {
+				exitErr = a.getAuthErr()
+				break
+			}
+			if status == http.StatusConflict && conflictAttempts < maxConflictRetries {
+				// Allow a brief handover window when replacing a previous container/pod.
+				conflictAttempts++
+				slog.Warn("agent token busy; retrying handover", "attempt", conflictAttempts, "err", err)
+				select {
+				case <-runCtx.Done():
+					exitErr = a.getAuthErr()
+					break pollLoop
+				case <-time.After(conflictRetryDelay):
+					continue
+				}
+			}
+			if isPermanentPollStatus(status) {
+				slog.Error("agent stopped on permanent server rejection", "err", err)
+				exitErr = err
+				break
+			}
+			slog.Warn("agent poll failed; retrying", "err", err, "backoff", backoff)
+			select {
+			case <-runCtx.Done():
+				exitErr = a.getAuthErr()
+				break pollLoop
+			case <-time.After(backoff):
+			}
+			if backoff < 15*time.Second {
+				backoff = min(backoff*2, 15*time.Second)
+			}
+			continue
+		}
+
+		backoff = 500 * time.Millisecond
+		conflictAttempts = 0
+		if !connected {
+			if !everConnected {
+				slog.Info("lane agent connected",
+					"server", a.serverURL,
+					"hostname", a.info.Hostname,
+					"protocol", a.info.ProtocolVersion,
+				)
+				everConnected = true
+			} else {
+				slog.Info("lane agent reconnected",
+					"server", a.serverURL,
+					"hostname", a.info.Hostname,
+				)
+			}
+			connected = true
+		}
+		if cmd != nil {
+			if cmd.Kind == "cancel" {
+				a.handleCancelCommand(*cmd)
+			} else {
+				a.dispatchCommand(runCtx, *cmd)
+			}
+		}
+	}
+
+	a.shutdown(exitErr == nil)
+	return exitErr
+}
+
+// CheckAgent validates token decoding, TLS settings, local runtime capabilities, and server handshake once.
+func CheckAgent(ctx context.Context, cfg AgentConfig) error {
+	if cfg.PollTimeout <= 0 || cfg.PollTimeout > 500*time.Millisecond {
+		cfg.PollTimeout = 100 * time.Millisecond
+	}
+	if strings.TrimSpace(cfg.InstanceID) == "" {
+		buf := make([]byte, 8)
+		_, _ = rand.Read(buf)
+		cfg.InstanceID = "check-" + hex.EncodeToString(buf)
+	}
+
+	a, closeClient, err := newAgentRunner(ctx, cfg, nil, false)
+	if err != nil {
+		return err
+	}
+	defer closeClient()
+
+	slog.Info("checking agent connectivity",
+		"server", a.serverURL,
+		"hostname", a.info.Hostname,
+		"capabilities", a.caps,
+		"runtime", a.info.RuntimeVersion,
+	)
+
+	_, _, err = a.pollOnce(ctx)
+	if err != nil {
+		return err
+	}
+	// Disconnect immediately so the one-shot probe does not leave a 45s online ghost session.
+	a.sendDisconnect()
+	slog.Info("agent check passed",
+		"server", a.serverURL,
+		"hostname", a.info.Hostname,
+		"capabilities", a.caps,
+		"protocol", a.info.ProtocolVersion,
+	)
+	return nil
+}
+
+func newAgentRunner(ctx context.Context, cfg AgentConfig, stopRun context.CancelFunc, retryProbe bool) (*agentRunner, func(), error) {
+	tokServer, secret, err := DecodeAgentToken(cfg.Token)
+	if err != nil {
+		return nil, nil, err
 	}
 	serverURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	if serverURL == "" {
 		serverURL = tokServer
 	}
 	if serverURL == "" {
-		return errors.New("server URL is missing (pass -server or use a self-contained token)")
+		return nil, nil, errors.New("server URL is missing (pass -server or use a self-contained token)")
 	}
 
 	workDir := strings.TrimSpace(cfg.WorkDir)
@@ -102,7 +275,7 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		info = *cfg.AgentInfo
 		caps = cfg.Capabilities
 	} else {
-		probedInfo, probedCaps := ProbeAgentEnvironment(ctx, ver, workDir)
+		probedInfo, probedCaps := probeAgentWithRetry(ctx, ver, workDir, cfg.Hostname, retryProbe && cfg.Capabilities == nil)
 		info = probedInfo
 		if cfg.AgentInfo != nil {
 			info = *cfg.AgentInfo
@@ -114,13 +287,27 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		}
 	}
 
+	if info.ProtocolVersion == 0 {
+		info.ProtocolVersion = AgentProtocolVersion
+	}
+	if len(info.SupportedCommands) == 0 {
+		info.SupportedCommands = SupportedAgentCommands()
+	}
+
 	pollTimeout := cfg.PollTimeout
 	if pollTimeout <= 0 || pollTimeout > DefaultPollTimeout {
 		pollTimeout = DefaultPollTimeout
 	}
+	closeClient := func() {}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: pollTimeout + 10*time.Second}
+		client, closeClient, err = newAgentHTTPClient(cfg.CACertPath, cfg.InsecureSkipVerify)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if cfg.InsecureSkipVerify {
+		slog.Warn("agent TLS certificate verification disabled via -insecure-skip-verify")
 	}
 
 	composeExec := cfg.ComposeExec
@@ -132,7 +319,7 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		k8sExec = NewK8sExecutor()
 	}
 
-	a := &agentRunner{
+	return &agentRunner{
 		serverURL:   serverURL,
 		secret:      secret,
 		instanceID:  instanceID,
@@ -142,46 +329,19 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		client:      client,
 		composeExec: composeExec,
 		k8sExec:     k8sExec,
-	}
+		cmdSem:      make(chan struct{}, maxConcurrentAgentCommands),
+		logSem:      make(chan struct{}, maxConcurrentAgentLogStreams),
+		activeCmds:  make(map[string]context.CancelFunc),
+		stopRun:     stopRun,
+	}, closeClient, nil
+}
 
-	slog.Info("lane agent started",
-		"server", serverURL,
-		"hostname", info.Hostname,
-		"capabilities", caps,
-		"work_dir", info.WorkDir,
-		"instance_id", instanceID,
-	)
-
-	backoff := 500 * time.Millisecond
-	for {
-		if ctx.Err() != nil {
-			return nil
-		}
-		cmd, fatal, err := a.pollOnce(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			if fatal {
-				slog.Error("agent stopped on permanent server rejection", "err", err)
-				return err
-			}
-			slog.Warn("agent poll failed; retrying", "err", err, "backoff", backoff)
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(backoff):
-			}
-			if backoff < 15*time.Second {
-				backoff = min(backoff*2, 15*time.Second)
-			}
-			continue
-		}
-
-		backoff = 500 * time.Millisecond
-		if cmd != nil {
-			a.executeCommand(ctx, *cmd)
-		}
+func isPermanentPollStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -195,52 +355,185 @@ type agentRunner struct {
 	client      *http.Client
 	composeExec Executor
 	k8sExec     Executor
+
+	cmdSem     chan struct{}
+	logSem     chan struct{}
+	wg         sync.WaitGroup
+	mu         sync.Mutex
+	activeCmds map[string]context.CancelFunc
+	authErr    error
+	stopRun    context.CancelFunc
 }
 
-func (a *agentRunner) pollOnce(ctx context.Context) (*wireCommand, bool, error) {
-	body, err := json.Marshal(map[string]any{
-		"instance_id":  a.instanceID,
-		"capabilities": a.caps,
-		"agent_info":   a.info,
-		"timeout_ms":   int(a.pollTimeout.Milliseconds()),
-	})
-	if err != nil {
-		return nil, true, err
+func (a *agentRunner) failAuth(err error) {
+	a.mu.Lock()
+	if a.authErr == nil {
+		a.authErr = err
+	}
+	cancel := a.stopRun
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *agentRunner) getAuthErr() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.authErr
+}
+
+func (a *agentRunner) shutdown(graceful bool) {
+	a.mu.Lock()
+	cancel := a.stopRun
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.serverURL+"/api/v1/agent/poll", bytes.NewReader(body))
+	done := make(chan struct{})
+	go func() {
+		a.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(shutdownDrainTimeout):
+		slog.Warn("agent shutdown timed out waiting for active commands")
+	}
+
+	if graceful && a.getAuthErr() == nil {
+		a.sendDisconnect()
+	}
+}
+
+func (a *agentRunner) sendDisconnect() {
+	reqCtx, cancel := context.WithTimeout(context.Background(), disconnectTimeout)
+	defer cancel()
+
+	body, err := json.Marshal(map[string]string{"instance_id": a.instanceID})
 	if err != nil {
-		return nil, true, err
+		return
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.serverURL+"/api/v1/agent/disconnect", bytes.NewReader(body))
+	if err != nil {
+		return
 	}
 	req.Header.Set("Authorization", "Bearer "+a.secret)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, false, err
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+	_ = resp.Body.Close()
+}
+
+func (a *agentRunner) pollOnce(ctx context.Context) (*wireCommand, int, error) {
+	body, err := json.Marshal(map[string]any{
+		"instance_id":        a.instanceID,
+		"protocol_version":   a.info.ProtocolVersion,
+		"supported_commands": a.info.SupportedCommands,
+		"capabilities":       a.caps,
+		"agent_info":         a.info,
+		"timeout_ms":         int(a.pollTimeout.Milliseconds()),
+	})
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, a.pollTimeout+10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.serverURL+"/api/v1/agent/poll", bytes.NewReader(body))
+	if err != nil {
+		return nil, http.StatusBadRequest, err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.secret)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	switch resp.StatusCode {
 	case http.StatusNoContent:
-		return nil, false, nil
+		return nil, http.StatusNoContent, nil
 	case http.StatusOK:
 		var cmd wireCommand
-		if err := json.NewDecoder(resp.Body).Decode(&cmd); err != nil {
-			return nil, false, fmt.Errorf("decode command: %w", err)
+		if err := json.NewDecoder(io.LimitReader(resp.Body, maxCommandPayloadBytes)).Decode(&cmd); err != nil {
+			return nil, 0, fmt.Errorf("decode command: %w", err)
 		}
-		return &cmd, false, nil
-	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict:
-		return nil, true, fmt.Errorf("HTTP %d: %s", resp.StatusCode, readServerError(resp.Body))
+		return &cmd, http.StatusOK, nil
 	default:
-		return nil, false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, readServerError(resp.Body))
+		return nil, resp.StatusCode, fmt.Errorf("HTTP %d: %s", resp.StatusCode, readServerError(resp.Body))
 	}
 }
 
-func (a *agentRunner) executeCommand(parentCtx context.Context, cmd wireCommand) {
-	cmdCtx, cancelCmd := context.WithCancel(parentCtx)
-	defer cancelCmd()
+func (a *agentRunner) handleCancelCommand(cmd wireCommand) {
+	var payload CancelCommandPayload
+	if err := json.Unmarshal(cmd.Payload, &payload); err != nil || payload.CommandID == "" {
+		return
+	}
+	a.mu.Lock()
+	cancel := a.activeCmds[payload.CommandID]
+	a.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
 
+func (a *agentRunner) dispatchCommand(runCtx context.Context, cmd wireCommand) {
+	sem := a.cmdSem
+	if cmd.Kind == "logs" {
+		sem = a.logSem
+	}
+	select {
+	case sem <- struct{}{}:
+	default:
+		a.wg.Add(1)
+		go func() {
+			defer a.wg.Done()
+			a.reportFinal(runCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "agent busy: too many concurrent commands",
+				Done:      true,
+			})
+		}()
+		return
+	}
+
+	var (
+		cmdCtx    context.Context
+		cancelCmd context.CancelFunc
+	)
+	if cmd.TimeoutSec > 0 {
+		cmdCtx, cancelCmd = context.WithTimeout(runCtx, time.Duration(cmd.TimeoutSec)*time.Second)
+	} else {
+		cmdCtx, cancelCmd = context.WithCancel(runCtx)
+	}
+	a.mu.Lock()
+	a.activeCmds[cmd.ID] = cancelCmd
+	a.mu.Unlock()
+
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		defer func() { <-sem }()
+		defer func() {
+			cancelCmd()
+			a.mu.Lock()
+			delete(a.activeCmds, cmd.ID)
+			a.mu.Unlock()
+		}()
+		a.executeCommand(runCtx, cmdCtx, cancelCmd, cmd)
+	}()
+}
+
+func (a *agentRunner) executeCommand(parentCtx, cmdCtx context.Context, cancelCmd context.CancelFunc, cmd wireCommand) {
 	switch cmd.Kind {
 	case "release_step":
 		var payload ReleaseStepPayload
@@ -253,63 +546,10 @@ func (a *agentRunner) executeCommand(parentCtx context.Context, cmd wireCommand)
 			return
 		}
 		execImpl := a.executorFor(payload.Request.TargetType)
+		stream := a.newEventStream(parentCtx, cancelCmd, cmd.ID, payload.StepKey, 120*time.Millisecond, 1*time.Second, false)
 
-		var mu sync.Mutex
-		var pending []AgentEvent
-		stopLoop := make(chan struct{})
-		loopDone := make(chan struct{})
-
-		flushBatch := func(forceHeartbeat bool) {
-			mu.Lock()
-			batch := pending
-			pending = nil
-			mu.Unlock()
-			if len(batch) == 0 && forceHeartbeat {
-				batch = []AgentEvent{{CommandID: cmd.ID, StepKey: payload.StepKey}}
-			}
-			if len(batch) == 0 {
-				return
-			}
-			if canceled, _ := a.postEvents(parentCtx, batch); canceled {
-				cancelCmd()
-			}
-		}
-
-		go func() {
-			defer close(loopDone)
-			flushTick := time.NewTicker(120 * time.Millisecond)
-			hbTick := time.NewTicker(1 * time.Second)
-			defer flushTick.Stop()
-			defer hbTick.Stop()
-			for {
-				select {
-				case <-stopLoop:
-					flushBatch(false)
-					return
-				case <-flushTick.C:
-					flushBatch(false)
-				case <-hbTick.C:
-					flushBatch(true)
-				}
-			}
-		}()
-
-		err := execImpl.RunStep(cmdCtx, payload.Request, payload.StepKey, func(line string) {
-			mu.Lock()
-			pending = append(pending, AgentEvent{
-				CommandID: cmd.ID,
-				StepKey:   payload.StepKey,
-				LogLine:   line,
-			})
-			shouldFlush := len(pending) >= 32
-			mu.Unlock()
-			if shouldFlush {
-				flushBatch(false)
-			}
-		})
-
-		close(stopLoop)
-		<-loopDone
+		err := execImpl.RunStep(cmdCtx, payload.Request, payload.StepKey, stream.Send)
+		stream.Close()
 
 		finalEv := AgentEvent{
 			CommandID: cmd.ID,
@@ -317,7 +557,8 @@ func (a *agentRunner) executeCommand(parentCtx context.Context, cmd wireCommand)
 			Done:      true,
 		}
 		if err != nil {
-			finalEv.Error = RedactSecrets(err.Error(), payload.Request.Secrets)
+			redact := MergeRedactSecrets(payload.Request.Secrets, payload.Request.Registries)
+			finalEv.Error = RedactSecrets(err.Error(), redact)
 		}
 		a.reportFinal(parentCtx, finalEv)
 
@@ -374,54 +615,10 @@ func (a *agentRunner) executeCommand(parentCtx context.Context, cmd wireCommand)
 			})
 			return
 		}
-		var (
-			mu      sync.Mutex
-			pending []AgentEvent
-		)
-		flushBatch := func() {
-			mu.Lock()
-			batch := pending
-			pending = nil
-			mu.Unlock()
-			if len(batch) == 0 {
-				// Heartbeat empty batch to detect browser cancel promptly.
-				batch = []AgentEvent{{CommandID: cmd.ID}}
-			}
-			if canceled, err := a.postEvents(parentCtx, batch); err == nil && canceled {
-				cancelCmd()
-			}
-		}
-		stopLoop := make(chan struct{})
-		loopDone := make(chan struct{})
-		go func() {
-			defer close(loopDone)
-			ticker := time.NewTicker(400 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopLoop:
-					flushBatch()
-					return
-				case <-ticker.C:
-					flushBatch()
-				}
-			}
-		}()
+		stream := a.newEventStream(parentCtx, cancelCmd, cmd.ID, "", 250*time.Millisecond, 1*time.Second, true)
 
-		err := a.executorFor(req.TargetType).StreamLogs(cmdCtx, req, func(line string) {
-			mu.Lock()
-			pending = append(pending, AgentEvent{
-				CommandID: cmd.ID,
-				LogLine:   line,
-			})
-			shouldFlush := len(pending) >= 32
-			mu.Unlock()
-			if shouldFlush {
-				flushBatch()
-			}
-		})
-		close(stopLoop)
-		<-loopDone
+		err := a.executorFor(req.TargetType).StreamLogs(cmdCtx, req, stream.Send)
+		stream.Close()
 
 		finalEv := AgentEvent{CommandID: cmd.ID, Done: true}
 		if err != nil && cmdCtx.Err() == nil {
@@ -429,12 +626,172 @@ func (a *agentRunner) executeCommand(parentCtx context.Context, cmd wireCommand)
 		}
 		a.reportFinal(parentCtx, finalEv)
 
+	case "registry_test":
+		var auth RegistryAuth
+		if err := json.Unmarshal(cmd.Payload, &auth); err != nil {
+			a.reportFinal(parentCtx, AgentEvent{
+				CommandID: cmd.ID,
+				Error:     "invalid registry_test payload: " + err.Error(),
+				Done:      true,
+			})
+			return
+		}
+		normalized, normErr := NormalizeRegistryServer(auth.Server)
+		if normErr != nil {
+			normalized = strings.TrimSpace(auth.Server)
+		}
+		res := RegistryTestResult{
+			OK:     true,
+			Server: normalized,
+		}
+		if err := TestRegistryAuth(cmdCtx, auth); err != nil {
+			redact := MergeRedactSecrets(nil, []RegistryAuth{auth})
+			res.OK = false
+			res.Error = RedactSecrets(err.Error(), redact)
+		}
+		raw, _ := json.Marshal(res)
+		a.reportFinal(parentCtx, AgentEvent{
+			CommandID: cmd.ID,
+			Data:      raw,
+			Done:      true,
+		})
+
+	case "system_info":
+		sysInfo := CollectSystemInfo(a.info.WorkDir, a.info.RuntimeVersion)
+		raw, _ := json.Marshal(sysInfo)
+		a.reportFinal(parentCtx, AgentEvent{
+			CommandID: cmd.ID,
+			Data:      raw,
+			Done:      true,
+		})
+
 	default:
 		a.reportFinal(parentCtx, AgentEvent{
 			CommandID: cmd.ID,
 			Error:     fmt.Sprintf("unsupported command kind %q", cmd.Kind),
 			Done:      true,
 		})
+	}
+}
+
+// eventStream serializes all event POSTs for a single command so log lines arrive strictly
+// in FIFO order, bounded in payload size, and fully flushed before Done is sent.
+type eventStream struct {
+	agent      *agentRunner
+	parentCtx  context.Context
+	cancelCmd  context.CancelFunc
+	cmdID      string
+	stepKey    string
+	flushInt   time.Duration
+	hbInt      time.Duration
+	dropOnFull bool
+
+	ch   chan AgentEvent
+	done chan struct{}
+}
+
+func (a *agentRunner) newEventStream(
+	parentCtx context.Context,
+	cancelCmd context.CancelFunc,
+	cmdID, stepKey string,
+	flushInt, hbInt time.Duration,
+	dropOnFull bool,
+) *eventStream {
+	s := &eventStream{
+		agent:      a,
+		parentCtx:  parentCtx,
+		cancelCmd:  cancelCmd,
+		cmdID:      cmdID,
+		stepKey:    stepKey,
+		flushInt:   flushInt,
+		hbInt:      hbInt,
+		dropOnFull: dropOnFull,
+		ch:         make(chan AgentEvent, eventBufferSize),
+		done:       make(chan struct{}),
+	}
+	go s.loop()
+	return s
+}
+
+func (s *eventStream) Send(line string) {
+	if len(line) > maxEventLineBytes {
+		line = line[:maxEventLineBytes] + "... [truncated]"
+	}
+	ev := AgentEvent{
+		CommandID: s.cmdID,
+		StepKey:   s.stepKey,
+		LogLine:   line,
+	}
+	if s.dropOnFull {
+		select {
+		case s.ch <- ev:
+		default:
+		}
+		return
+	}
+	select {
+	case s.ch <- ev:
+	case <-s.parentCtx.Done():
+	}
+}
+
+func (s *eventStream) Close() {
+	close(s.ch)
+	<-s.done
+}
+
+func (s *eventStream) loop() {
+	defer close(s.done)
+
+	flushTick := time.NewTicker(s.flushInt)
+	hbTick := time.NewTicker(s.hbInt)
+	defer flushTick.Stop()
+	defer hbTick.Stop()
+
+	var batch []AgentEvent
+	batchBytes := 0
+
+	flush := func(forceHeartbeat bool) {
+		if len(batch) == 0 {
+			if !forceHeartbeat {
+				return
+			}
+			batch = []AgentEvent{{CommandID: s.cmdID, StepKey: s.stepKey}}
+		}
+		canceled, authErr, err := s.agent.postEvents(s.parentCtx, batch)
+		batch = batch[:0]
+		batchBytes = 0
+		if authErr != nil {
+			s.agent.failAuth(authErr)
+			s.cancelCmd()
+			return
+		}
+		if err == nil && canceled {
+			s.cancelCmd()
+		}
+	}
+
+	for {
+		select {
+		case ev, ok := <-s.ch:
+			if !ok {
+				flush(false)
+				return
+			}
+			evBytes := len(ev.LogLine) + 128
+			if len(batch) > 0 && (len(batch) >= maxEventBatchCount || batchBytes+evBytes > maxEventBatchBytes) {
+				flush(false)
+			}
+			batch = append(batch, ev)
+			batchBytes += evBytes
+			if len(batch) >= maxEventBatchCount || batchBytes >= maxEventBatchBytes {
+				flush(false)
+			}
+		case <-flushTick.C:
+			flush(false)
+		case <-hbTick.C:
+			flush(true)
+		}
 	}
 }
 
@@ -446,15 +803,23 @@ func (a *agentRunner) executorFor(targetType db.TargetType) Executor {
 }
 
 func (a *agentRunner) reportFinal(ctx context.Context, ev AgentEvent) {
+	if a.getAuthErr() != nil {
+		return
+	}
 	// Use a short independent context if parent is shutting down so server does not hang waiting for Done.
 	reqCtx := ctx
 	if reqCtx.Err() != nil {
 		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		reqCtx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 	}
 	for attempt := range 3 {
-		if _, err := a.postEvents(reqCtx, []AgentEvent{ev}); err == nil {
+		_, authErr, err := a.postEvents(reqCtx, []AgentEvent{ev})
+		if authErr != nil {
+			a.failAuth(authErr)
+			return
+		}
+		if err == nil {
 			return
 		}
 		if attempt < 2 {
@@ -467,31 +832,39 @@ func (a *agentRunner) reportFinal(ctx context.Context, ev AgentEvent) {
 	}
 }
 
-func (a *agentRunner) postEvents(ctx context.Context, events []AgentEvent) (bool, error) {
+func (a *agentRunner) postEvents(ctx context.Context, events []AgentEvent) (canceled bool, authErr error, err error) {
 	body, err := json.Marshal(map[string]any{"events": events})
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.serverURL+"/api/v1/agent/events", bytes.NewReader(body))
+	reqCtx, cancel := context.WithTimeout(ctx, eventPostTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, a.serverURL+"/api/v1/agent/events", bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.secret)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		authE := fmt.Errorf("HTTP %d: %s", resp.StatusCode, readServerError(resp.Body))
+		return false, authE, authE
+	}
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("events HTTP %d: %s", resp.StatusCode, readServerError(resp.Body))
+		return false, nil, fmt.Errorf("events HTTP %d: %s", resp.StatusCode, readServerError(resp.Body))
 	}
 	var out struct {
 		Cancel bool `json:"cancel"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	return out.Cancel, nil
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return out.Cancel, nil, nil
 }
 
 func readServerError(r io.Reader) string {
@@ -507,4 +880,57 @@ func readServerError(r io.Reader) string {
 		return "request rejected"
 	}
 	return msg
+}
+
+func probeAgentWithRetry(ctx context.Context, agentVersion, workDir, hostnameOverride string, retryIfEmpty bool) (db.TargetAgentInfo, []db.TargetType) {
+	info, caps := ProbeAgentEnvironment(ctx, agentVersion, workDir, hostnameOverride)
+	if !retryIfEmpty || len(caps) > 0 {
+		return info, caps
+	}
+	for attempt := 1; attempt <= probeStartupMaxRetries; attempt++ {
+		slog.Warn("no container runtime detected yet; retrying startup probe", "attempt", attempt, "max_attempts", probeStartupMaxRetries)
+		select {
+		case <-ctx.Done():
+			return info, caps
+		case <-time.After(probeStartupRetryInterval):
+		}
+		info, caps = ProbeAgentEnvironment(ctx, agentVersion, workDir, hostnameOverride)
+		if len(caps) > 0 {
+			return info, caps
+		}
+	}
+	return info, caps
+}
+
+func newAgentHTTPClient(caCertPath string, insecureSkipVerify bool) (*http.Client, func(), error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if caCertPath != "" || insecureSkipVerify {
+		tlsCfg := &tls.Config{
+			MinVersion:         tls.VersionTLS12,
+			InsecureSkipVerify: insecureSkipVerify, //nolint:gosec // explicit opt-in via -insecure-skip-verify
+		}
+		if caCertPath != "" {
+			pemBytes, err := os.ReadFile(caCertPath)
+			if err != nil {
+				return nil, nil, fmt.Errorf("read ca cert %q: %w", caCertPath, err)
+			}
+			pool, err := x509.SystemCertPool()
+			if err != nil || pool == nil {
+				pool = x509.NewCertPool()
+			}
+			if !pool.AppendCertsFromPEM(pemBytes) {
+				return nil, nil, fmt.Errorf("parse ca cert %q: no valid PEM certificates found", caCertPath)
+			}
+			tlsCfg.RootCAs = pool
+		}
+		tr.TLSClientConfig = tlsCfg
+	}
+	// Timeouts are enforced per-request via context so long-polls and short event POSTs do not share one limit.
+	// Never follow redirects automatically so Authorization Bearer tokens cannot leak on downgrade or subdomain hops.
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, tr.CloseIdleConnections, nil
 }

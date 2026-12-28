@@ -5,6 +5,7 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useProjectStore } from "../store-context"
+import { hasUnappliedChanges } from "../types"
 
 interface ProjectSidebarProps {
   onCreateClick: () => void
@@ -62,7 +63,7 @@ export function ProjectSidebar({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {filtered.length === 0 ? (
           <div className="px-3 py-10 text-center text-sm text-muted-foreground">
             {projects.length === 0
@@ -70,14 +71,11 @@ export function ProjectSidebar({
               : "No matching projects."}
           </div>
         ) : (
-          <ul className="space-y-1.5">
+          <ul className="space-y-1">
             {filtered.map((project) => {
               const target = getTargetById(project.target_id)
               const activeRelease = getCurrentRelease(project)
-              const hasUnpublished =
-                activeRelease !== undefined &&
-                new Date(project.updated_at).getTime() >
-                  new Date(activeRelease.created_at).getTime()
+              const isModified = hasUnappliedChanges(project, activeRelease)
               const RuntimeIcon =
                 project.target_type === "docker_compose" ? Container : Boxes
 
@@ -94,10 +92,10 @@ export function ProjectSidebar({
                     to={`/projects/${project.name}`}
                     className={({ isActive }) =>
                       cn(
-                        "group relative flex flex-col gap-1 rounded-lg px-3 py-2.5 transition-colors",
+                        "group relative flex flex-col gap-1 rounded-lg border px-3 py-2.5 transition-colors",
                         isActive
-                          ? "bg-background text-foreground shadow-xs ring-1 ring-border"
-                          : "text-foreground/90 hover:bg-background/60",
+                          ? "border-border bg-background text-foreground shadow-2xs"
+                          : "border-transparent text-foreground/90 hover:bg-background/60",
                       )
                     }
                   >
@@ -114,11 +112,13 @@ export function ProjectSidebar({
                           {project.display_name || project.name}
                         </span>
                       </div>
-                      {hasUnpublished ? (
+                      {isModified ? (
                         <span
-                          title="Unpublished changes"
-                          className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                        />
+                          title="Saved configuration differs from running deployment"
+                          className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                        >
+                          Modified
+                        </span>
                       ) : null}
                     </div>
 
@@ -134,9 +134,6 @@ export function ProjectSidebar({
                             ? `/${project.k8s_namespace}`
                             : ""}
                         </span>
-                      </span>
-                      <span className="shrink-0 font-mono">
-                        {activeRelease ? `#${activeRelease.seq}` : "—"}
                       </span>
                     </div>
                   </NavLink>
