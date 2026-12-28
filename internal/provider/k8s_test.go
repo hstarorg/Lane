@@ -1,0 +1,175 @@
+package provider
+
+import (
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func TestPrepareK8sManifestsLabelsSecretsAndRegistries(t *testing.T) {
+	manifest := `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: app
+          image: ghcr.io/acme/web:${VERSION}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cleanup
+spec:
+  schedule: "0 3 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: job
+              image: busybox:1.37
+          restartPolicy: OnFailure
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 80
+`
+
+	bundle, err := prepareK8sManifests(ReleaseRequest{
+		ProjectName:  "demo-app",
+		Seq:          7,
+		Version:      "1.2.3",
+		ManifestYAML: manifest,
+		K8sNamespace: "prod",
+		EnvVars:      map[string]string{"APP_ENV": "production"},
+		Secrets:      map[string]string{"DB_PASS": "s3cr3t"},
+		Registries:   []RegistryAuth{{Server: "ghcr.io", Username: "u", Password: "p"}},
+	})
+	if err != nil {
+		t.Fatalf("prepareK8sManifests: %v", err)
+	}
+
+	// 3 user resources + managed ConfigMap + managed Secret = 5 resources.
+	if bundle.ResourceCount != 5 || !bundle.HasConfigMap || !bundle.HasSecret {
+		t.Fatalf("unexpected bundle counts: %+v", bundle)
+	}
+	if len(bundle.Workloads) != 1 || bundle.Workloads[0].Kind != "deployment" || bundle.Workloads[0].Name != "web" {
+		t.Fatalf("unexpected workloads: %+v", bundle.Workloads)
+	}
+	if len(bundle.Images) != 2 || bundle.Images[0] != "busybox:1.37" || bundle.Images[1] != "ghcr.io/acme/web:1.2.3" {
+		t.Fatalf("unexpected images: %+v", bundle.Images)
+	}
+
+	// Decode every emitted document and verify labels, namespaces, pod labels, and pull secrets.
+	dec := yaml.NewDecoder(strings.NewReader(bundle.ManifestYAML))
+	byKindName := make(map[string]map[string]any)
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode emitted yaml: %v", err)
+		}
+		meta := getMap(doc, "metadata")
+		if stringField(meta, "namespace") != "prod" {
+			t.Fatalf("expected namespace prod on %s, got %v", doc["kind"], meta["namespace"])
+		}
+		labels := getMap(meta, "labels")
+		if stringField(labels, k8sLabelProject) != "demo-app" || stringField(labels, k8sLabelReleaseSeq) != "7" {
+			t.Fatalf("missing lane labels on %s/%s: %+v", doc["kind"], meta["name"], labels)
+		}
+		byKindName[strings.ToLower(stringField(doc, "kind"))+"/"+stringField(meta, "name")] = doc
+	}
+
+	dep := byKindName["deployment/web"]
+	podLabels := getMap(getMap(getMap(getMap(dep, "spec"), "template"), "metadata"), "labels")
+	if stringField(podLabels, k8sLabelProject) != "demo-app" || stringField(podLabels, "app") != "web" {
+		t.Fatalf("deployment pod template labels = %+v", podLabels)
+	}
+	if _, hasSeq := podLabels[k8sLabelReleaseSeq]; hasSeq {
+		t.Fatalf("release-seq should not be injected onto pod template labels")
+	}
+	pullSecrets, _ := getMap(getMap(getMap(dep, "spec"), "template"), "spec")["imagePullSecrets"].([]any)
+	if len(pullSecrets) != 1 || stringField(pullSecrets[0].(map[string]any), "name") != K8sRegistrySecretName {
+		t.Fatalf("expected %s pull secret, got %+v", K8sRegistrySecretName, pullSecrets)
+	}
+
+	cj := byKindName["cronjob/cleanup"]
+	cjPodLabels := getMap(getMap(getMap(getMap(getMap(getMap(cj, "spec"), "jobTemplate"), "spec"), "template"), "metadata"), "labels")
+	if stringField(cjPodLabels, k8sLabelProject) != "demo-app" {
+		t.Fatalf("cronjob pod template labels = %+v", cjPodLabels)
+	}
+
+	if _, ok := byKindName["configmap/demo-app-env"]; !ok {
+		t.Fatalf("missing managed configmap/demo-app-env")
+	}
+	if _, ok := byKindName["secret/demo-app-secrets"]; !ok {
+		t.Fatalf("missing managed secret/demo-app-secrets")
+	}
+}
+
+func TestPrepareK8sManifestsGuards(t *testing.T) {
+	// Rejects cluster-scoped resource.
+	_, err := prepareK8sManifests(ReleaseRequest{
+		ProjectName: "demo",
+		Seq:         1,
+		ManifestYAML: `
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: evil
+`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "cluster-scoped") {
+		t.Fatalf("expected cluster-scoped rejection, got %v", err)
+	}
+
+	// Rejects mismatched namespace.
+	_, err = prepareK8sManifests(ReleaseRequest{
+		ProjectName:  "demo",
+		Seq:          1,
+		K8sNamespace: "prod",
+		ManifestYAML: `
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: kube-system
+`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "targets namespace") {
+		t.Fatalf("expected namespace mismatch rejection, got %v", err)
+	}
+
+	// Rejects empty manifest.
+	_, err = prepareK8sManifests(ReleaseRequest{
+		ProjectName:  "demo",
+		Seq:          1,
+		ManifestYAML: "# only comments\n---\n",
+	})
+	if err == nil {
+		t.Fatalf("expected empty manifest rejection")
+	}
+}

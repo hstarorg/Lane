@@ -1,17 +1,61 @@
 package provider
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 )
+
+const (
+	k8sFieldManager       = "lane"
+	k8sRolloutTimeout     = "120s"
+	k8sManagedResources   = "deployment,statefulset,daemonset,service,ingress,configmap,secret,cronjob,job,horizontalpodautoscaler,networkpolicy"
+	k8sLabelProject       = "lane.io/project"
+	k8sLabelReleaseSeq    = "lane.io/release-seq"
+	k8sLabelManagedBy     = "lane.io/managed-by"
+)
+
+var clusterScopedK8sKinds = map[string]struct{}{
+	"namespace":                      {},
+	"node":                           {},
+	"clusterrole":                    {},
+	"clusterrolebinding":             {},
+	"persistentvolume":               {},
+	"storageclass":                   {},
+	"customresourcedefinition":       {},
+	"priorityclass":                  {},
+	"ingressclass":                   {},
+	"validatingwebhookconfiguration": {},
+	"mutatingwebhookconfiguration":   {},
+	"apiservice":                     {},
+	"csidriver":                      {},
+	"csinode":                        {},
+	"runtimeclass":                   {},
+}
+
+type k8sWorkloadRef struct {
+	Kind string
+	Name string
+}
+
+type preparedK8sBundle struct {
+	ManifestYAML  string
+	Workloads     []k8sWorkloadRef
+	Images        []string
+	ResourceCount int
+	HasConfigMap  bool
+	HasSecret     bool
+}
 
 // K8sExecutor runs Kubernetes project releases via kubectl.
 // shortcut: delegates to kubectl CLI to keep single binary small without client-go; upgrade to dynamic SSA client when fine-grained Pod event streaming is needed.
@@ -22,81 +66,165 @@ func NewK8sExecutor() *K8sExecutor {
 }
 
 func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey string, onLog func(string)) error {
-	ns := req.K8sNamespace
-	if ns == "" {
-		ns = "default"
-	}
+	ns := normalizeK8sNamespace(req.K8sNamespace)
 	redact := MergeRedactSecrets(req.Secrets, req.Registries)
 	logLine := func(s string) {
 		if onLog != nil {
 			onLog(RedactSecrets(s, redact))
 		}
 	}
-	vars := mergedVars(req)
-	rendered := RenderTemplateVars(req.ManifestYAML, vars)
 
 	switch stepKey {
 	case "preflight":
-		logLine("[preflight] checking kubectl and namespace " + ns + "...")
+		logLine("[preflight] validating manifest and namespace " + ns + "...")
+		bundle, err := prepareK8sManifests(req)
+		if err != nil {
+			return err
+		}
+		logLine(fmt.Sprintf("[preflight] parsed %d namespaced resource(s) for namespace %s", bundle.ResourceCount, ns))
 		return e.runKubectl(ctx, "", redact, logLine, "get", "namespace", ns)
+
 	case "prepare":
-		logLine("[prepare] running server-side dry-run validation...")
-		return e.runKubectl(ctx, rendered, redact, logLine, "apply", "--server-side", "--dry-run=server", "-n", ns, "-f", "-")
+		bundle, err := prepareK8sManifests(req)
+		if err != nil {
+			return err
+		}
+		logLine(fmt.Sprintf(
+			"[prepare] rendered %d resource(s) (lane.io/project=%s, release-seq=%d, managed-env=%v, managed-secrets=%v); running server-side dry-run...",
+			bundle.ResourceCount, req.ProjectName, req.Seq, bundle.HasConfigMap, bundle.HasSecret,
+		))
+		return e.runKubectl(ctx, bundle.ManifestYAML, redact, logLine,
+			"apply", "--server-side", "--field-manager="+k8sFieldManager, "--force-conflicts", "--dry-run=server", "-n", ns, "-f", "-")
+
 	case "pull":
-		logLine("[pull] verified workload image references for version " + req.Version)
+		bundle, err := prepareK8sManifests(req)
+		if err != nil {
+			return err
+		}
+		if len(bundle.Images) == 0 {
+			logLine("[pull] no container image references found in manifest")
+			return nil
+		}
+		logLine(fmt.Sprintf("[pull] verified %d workload image reference(s): %s", len(bundle.Images), strings.Join(bundle.Images, ", ")))
 		return nil
+
 	case "apply":
+		bundle, err := prepareK8sManifests(req)
+		if err != nil {
+			return err
+		}
 		if len(req.Registries) > 0 {
 			secretJSON, err := BuildK8sDockerConfigSecretJSON(ns, req.Registries)
 			if err != nil {
 				return fmt.Errorf("build registry secret: %w", err)
 			}
 			logLine(fmt.Sprintf("[apply] syncing %d registry credential(s) to secret %s in namespace %s...", len(req.Registries), K8sRegistrySecretName, ns))
-			if err := e.runKubectl(ctx, string(secretJSON), redact, logLine, "apply", "--server-side", "-n", ns, "-f", "-"); err != nil {
+			if err := e.runKubectl(ctx, string(secretJSON), redact, logLine,
+				"apply", "--server-side", "--field-manager="+k8sFieldManager, "--force-conflicts", "-n", ns, "-f", "-"); err != nil {
 				return fmt.Errorf("sync registry secret: %w", err)
 			}
 		}
-		logLine("[apply] applying manifests to namespace " + ns + "...")
-		return e.runKubectl(ctx, rendered, redact, logLine, "apply", "--server-side", "-n", ns, "-f", "-")
+		logLine(fmt.Sprintf("[apply] applying %d resource(s) to namespace %s...", bundle.ResourceCount, ns))
+		if err := e.runKubectl(ctx, bundle.ManifestYAML, redact, logLine,
+			"apply", "--server-side", "--field-manager="+k8sFieldManager, "--force-conflicts", "-n", ns, "-f", "-"); err != nil {
+			return err
+		}
+
+		// Prune stale managed resources removed from manifest_yaml (explicitly excluding PVCs).
+		pruneSelector := fmt.Sprintf("%s=%s,%s!=%d", k8sLabelProject, req.ProjectName, k8sLabelReleaseSeq, req.Seq)
+		logLine("[apply] pruning removed resources matching " + pruneSelector + "...")
+		return e.runKubectl(ctx, "", redact, logLine,
+			"delete", k8sManagedResources, "-n", ns, "-l", pruneSelector, "--ignore-not-found=true")
+
 	case "verify":
+		bundle, err := prepareK8sManifests(req)
+		if err != nil {
+			return err
+		}
+		for _, wl := range bundle.Workloads {
+			target := wl.Kind + "/" + wl.Name
+			logLine("[verify] waiting for rollout of " + target + "...")
+			if err := e.runKubectl(ctx, "", redact, logLine,
+				"rollout", "status", target, "-n", ns, "--timeout="+k8sRolloutTimeout); err != nil {
+				e.dumpVerifyDiagnostics(ctx, ns, req.ProjectName, redact, logLine)
+				return fmt.Errorf("rollout %s failed: %w", target, err)
+			}
+		}
 		logLine("[verify] checking pods in namespace " + ns + "...")
-		return e.runKubectl(ctx, "", redact, logLine, "get", "pods", "-n", ns, "-l", "lane.io/project="+req.ProjectName)
+		return e.runKubectl(ctx, "", redact, logLine, "get", "pods", "-n", ns, "-l", k8sLabelProject+"="+req.ProjectName)
+
 	default:
 		return fmt.Errorf("unknown step %q", stepKey)
 	}
 }
 
-func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
-	ns := req.K8sNamespace
-	if ns == "" {
-		ns = "default"
+func (e *K8sExecutor) dumpVerifyDiagnostics(ctx context.Context, ns, projectName string, redact map[string]string, logLine func(string)) {
+	diagCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	logLine("[verify] recent namespace events:")
+	if out, err := exec.CommandContext(diagCtx, "kubectl", "get", "events", "-n", ns, "--sort-by=.lastTimestamp").CombinedOutput(); err == nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) > 20 {
+			lines = lines[len(lines)-20:]
+		}
+		for _, line := range lines {
+			if strings.TrimSpace(line) != "" {
+				logLine(line)
+			}
+		}
 	}
-	selector := "lane.io/project=" + req.ProjectName
-	var args []string
+
+	logLine("[verify] recent pod logs:")
+	_ = e.runKubectl(diagCtx, "", redact, logLine,
+		"logs", "-n", ns, "-l", k8sLabelProject+"="+projectName, "--tail=30", "--all-containers=true", "--ignore-errors=true")
+}
+
+func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
+	ns := normalizeK8sNamespace(req.K8sNamespace)
+	selector := k8sLabelProject + "=" + req.ProjectName
 	switch req.Action {
 	case ActionRestart:
-		args = []string{"rollout", "restart", "deployment,statefulset", "-n", ns, "-l", selector}
+		args := []string{"rollout", "restart", "deployment,statefulset", "-n", ns, "-l", selector}
+		out, err := exec.CommandContext(ctx, "kubectl", args...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
+		}
+		return nil
+
 	case ActionStop:
-		args = []string{"scale", "deployment,statefulset", "--replicas=0", "-n", ns, "-l", selector}
+		out, err := exec.CommandContext(ctx, "kubectl", "scale", "deployment,statefulset", "--replicas=0", "-n", ns, "-l", selector).CombinedOutput()
+		if err != nil && !strings.Contains(strings.ToLower(string(out)), "no objects passed") {
+			return fmt.Errorf("kubectl stop scale: %s (%w)", strings.TrimSpace(string(out)), err)
+		}
+		// Suspend any project CronJobs so scheduled jobs do not fire while stopped.
+		cjOut, err := exec.CommandContext(ctx, "kubectl", "get", "cronjob", "-n", ns, "-l", selector, "-o", "name").CombinedOutput()
+		if err == nil {
+			for _, name := range strings.Fields(string(cjOut)) {
+				if pOut, pErr := exec.CommandContext(ctx, "kubectl", "patch", name, "-n", ns, "--type=merge", "-p", `{"spec":{"suspend":true}}`).CombinedOutput(); pErr != nil {
+					return fmt.Errorf("kubectl suspend %s: %s (%w)", name, strings.TrimSpace(string(pOut)), pErr)
+				}
+			}
+		}
+		return nil
+
 	case ActionDown:
 		// Explicitly exclude PersistentVolumeClaims to preserve user data.
-		args = []string{"delete", "deployment,statefulset,daemonset,service,ingress,configmap,secret,cronjob,job", "-n", ns, "-l", selector, "--ignore-not-found=true"}
+		args := []string{"delete", k8sManagedResources, "-n", ns, "-l", selector, "--ignore-not-found=true"}
+		out, err := exec.CommandContext(ctx, "kubectl", args...).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
+		}
+		return nil
+
 	default:
 		return fmt.Errorf("unsupported action %q", req.Action)
 	}
-	out, err := exec.CommandContext(ctx, "kubectl", args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
-	}
-	return nil
 }
 
 func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([]ServiceRuntime, error) {
-	ns := req.K8sNamespace
-	if ns == "" {
-		ns = "default"
-	}
-	selector := "lane.io/project=" + req.ProjectName
+	ns := normalizeK8sNamespace(req.K8sNamespace)
+	selector := k8sLabelProject + "=" + req.ProjectName
 	podOut, err := exec.CommandContext(ctx, "kubectl", "get", "pods", "-n", ns, "-l", selector, "-o", "json").CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("kubectl get pods: %s (%w)", strings.TrimSpace(string(podOut)), err)
@@ -211,10 +339,7 @@ func (e *K8sExecutor) InspectServices(ctx context.Context, req ActionRequest) ([
 }
 
 func (e *K8sExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error {
-	ns := req.K8sNamespace
-	if ns == "" {
-		ns = "default"
-	}
+	ns := normalizeK8sNamespace(req.K8sNamespace)
 	tail := req.Tail
 	if tail <= 0 || tail > 2000 {
 		tail = 200
@@ -224,42 +349,16 @@ func (e *K8sExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine fun
 		"--tail=" + strconv.Itoa(tail),
 		"--timestamps",
 		"--prefix=true",
+		"--all-containers=true",
 		"-n", ns,
 	}
 	if svc := strings.TrimSpace(req.Service); svc != "" {
 		args = append(args, svc)
 	} else {
-		args = append(args, "-l", "lane.io/project="+req.ProjectName, "--all-containers=true")
+		args = append(args, "-l", k8sLabelProject+"="+req.ProjectName)
 	}
 
-	cmd := exec.CommandContext(ctx, "kubectl", args...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	var wg sync.WaitGroup
-	stream := func(r io.Reader) {
-		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for sc.Scan() {
-			if onLine != nil {
-				onLine(RedactSecrets(sc.Text(), req.Secrets))
-			}
-		}
-	}
-	wg.Add(2)
-	go stream(stdout)
-	go stream(stderr)
-	wg.Wait()
-	err = cmd.Wait()
+	err := runStreamingCmd(ctx, "", nil, "", req.Secrets, onLine, "kubectl", args...)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -267,15 +366,264 @@ func (e *K8sExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine fun
 }
 
 func (e *K8sExecutor) runKubectl(ctx context.Context, stdin string, secrets map[string]string, onLog func(string), args ...string) error {
-	cmd := exec.CommandContext(ctx, "kubectl", args...)
-	if stdin != "" {
-		cmd.Stdin = bytes.NewBufferString(stdin)
+	return runStreamingCmd(ctx, "", nil, stdin, secrets, onLog, "kubectl", args...)
+}
+
+func normalizeK8sNamespace(ns string) string {
+	ns = strings.TrimSpace(ns)
+	if ns == "" {
+		return "default"
 	}
-	out, err := cmd.CombinedOutput()
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line != "" {
-			onLog(RedactSecrets(line, secrets))
+	return ns
+}
+
+// prepareK8sManifests renders variables, rejects cluster-scoped resources, injects Lane project/release labels
+// (and imagePullSecrets when registries exist), and appends managed ConfigMap/Secret manifests.
+func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
+	ns := normalizeK8sNamespace(req.K8sNamespace)
+	rendered := RenderTemplateVars(req.ManifestYAML, mergedVars(req))
+	seqStr := strconv.FormatInt(req.Seq, 10)
+
+	dec := yaml.NewDecoder(strings.NewReader(rendered))
+	var docs []map[string]any
+	var workloads []k8sWorkloadRef
+	imageSet := make(map[string]struct{})
+	userDefined := make(map[string]struct{})
+
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return preparedK8sBundle{}, fmt.Errorf("parse kubernetes manifest yaml: %w", err)
+		}
+		if len(doc) == 0 {
+			continue
+		}
+
+		apiVersion := stringField(doc, "apiVersion")
+		kind := stringField(doc, "kind")
+		if apiVersion == "" || kind == "" {
+			return preparedK8sBundle{}, errors.New("each kubernetes resource must declare apiVersion and kind")
+		}
+		kindLower := strings.ToLower(kind)
+		if _, blocked := clusterScopedK8sKinds[kindLower]; blocked {
+			return preparedK8sBundle{}, fmt.Errorf("cluster-scoped resource kind %q is not allowed in project manifests", kind)
+		}
+
+		meta := ensureMap(doc, "metadata")
+		name := stringField(meta, "name")
+		if name == "" {
+			return preparedK8sBundle{}, fmt.Errorf("resource %s is missing metadata.name", kind)
+		}
+		if docNS := stringField(meta, "namespace"); docNS != "" && docNS != ns {
+			return preparedK8sBundle{}, fmt.Errorf("resource %s/%s targets namespace %q, expected %q", kind, name, docNS, ns)
+		}
+		meta["namespace"] = ns
+
+		labels := ensureMap(meta, "labels")
+		labels[k8sLabelProject] = req.ProjectName
+		labels[k8sLabelReleaseSeq] = seqStr
+		labels[k8sLabelManagedBy] = "lane"
+
+		userDefined[kindLower+"/"+name] = struct{}{}
+
+		if podSpec := podSpecForResource(doc, kindLower, req.ProjectName); podSpec != nil {
+			collectImages(podSpec, imageSet)
+			if len(req.Registries) > 0 {
+				ensureImagePullSecret(podSpec, K8sRegistrySecretName)
+			}
+		}
+
+		switch kindLower {
+		case "deployment", "statefulset", "daemonset":
+			workloads = append(workloads, k8sWorkloadRef{Kind: kindLower, Name: name})
+		}
+
+		docs = append(docs, doc)
+	}
+
+	if len(docs) == 0 {
+		return preparedK8sBundle{}, errors.New("manifest_yaml contains no kubernetes resources")
+	}
+
+	hasConfigMap := false
+	cmName := req.ProjectName + "-env"
+	if len(req.EnvVars) > 0 {
+		if _, exists := userDefined["configmap/"+cmName]; !exists {
+			data := make(map[string]any, len(req.EnvVars))
+			for k, v := range req.EnvVars {
+				data[k] = v
+			}
+			docs = append(docs, map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata": map[string]any{
+					"name":      cmName,
+					"namespace": ns,
+					"labels": map[string]any{
+						k8sLabelProject:    req.ProjectName,
+						k8sLabelReleaseSeq: seqStr,
+						k8sLabelManagedBy:  "lane",
+					},
+				},
+				"data": data,
+			})
+			hasConfigMap = true
 		}
 	}
-	return err
+
+	hasSecret := false
+	secName := req.ProjectName + "-secrets"
+	if len(req.Secrets) > 0 {
+		if _, exists := userDefined["secret/"+secName]; !exists {
+			sdata := make(map[string]any, len(req.Secrets))
+			for k, v := range req.Secrets {
+				sdata[k] = v
+			}
+			docs = append(docs, map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Secret",
+				"type":       "Opaque",
+				"metadata": map[string]any{
+					"name":      secName,
+					"namespace": ns,
+					"labels": map[string]any{
+						k8sLabelProject:    req.ProjectName,
+						k8sLabelReleaseSeq: seqStr,
+						k8sLabelManagedBy:  "lane",
+					},
+				},
+				"stringData": sdata,
+			})
+			hasSecret = true
+		}
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	for _, doc := range docs {
+		if err := enc.Encode(doc); err != nil {
+			return preparedK8sBundle{}, fmt.Errorf("encode kubernetes manifest yaml: %w", err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		return preparedK8sBundle{}, fmt.Errorf("finalize kubernetes manifest yaml: %w", err)
+	}
+
+	images := make([]string, 0, len(imageSet))
+	for img := range imageSet {
+		images = append(images, img)
+	}
+	sort.Strings(images)
+
+	return preparedK8sBundle{
+		ManifestYAML:  buf.String(),
+		Workloads:     workloads,
+		Images:        images,
+		ResourceCount: len(docs),
+		HasConfigMap:  hasConfigMap,
+		HasSecret:     hasSecret,
+	}, nil
+}
+
+// podSpecForResource ensures lane.io/project is injected on PodTemplate metadata and returns the pod spec map.
+func podSpecForResource(doc map[string]any, kindLower, projectName string) map[string]any {
+	switch kindLower {
+	case "deployment", "statefulset", "daemonset", "replicaset", "replicationcontroller", "job":
+		spec := getMap(doc, "spec")
+		if spec == nil {
+			return nil
+		}
+		tmpl := ensureMap(spec, "template")
+		tMeta := ensureMap(tmpl, "metadata")
+		tLabels := ensureMap(tMeta, "labels")
+		tLabels[k8sLabelProject] = projectName
+		return getMap(tmpl, "spec")
+
+	case "cronjob":
+		spec := getMap(doc, "spec")
+		if spec == nil {
+			return nil
+		}
+		jt := getMap(spec, "jobTemplate")
+		if jt == nil {
+			return nil
+		}
+		jtSpec := getMap(jt, "spec")
+		if jtSpec == nil {
+			return nil
+		}
+		tmpl := ensureMap(jtSpec, "template")
+		tMeta := ensureMap(tmpl, "metadata")
+		tLabels := ensureMap(tMeta, "labels")
+		tLabels[k8sLabelProject] = projectName
+		return getMap(tmpl, "spec")
+
+	case "pod":
+		return getMap(doc, "spec")
+	default:
+		return nil
+	}
+}
+
+func collectImages(podSpec map[string]any, dst map[string]struct{}) {
+	for _, field := range []string{"initContainers", "containers"} {
+		list, ok := podSpec[field].([]any)
+		if !ok {
+			continue
+		}
+		for _, item := range list {
+			c, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if img := stringField(c, "image"); img != "" {
+				dst[img] = struct{}{}
+			}
+		}
+	}
+}
+
+func ensureImagePullSecret(podSpec map[string]any, secretName string) {
+	existing, _ := podSpec["imagePullSecrets"].([]any)
+	for _, item := range existing {
+		if m, ok := item.(map[string]any); ok && stringField(m, "name") == secretName {
+			return
+		}
+	}
+	podSpec["imagePullSecrets"] = append(existing, map[string]any{"name": secretName})
+}
+
+func stringField(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func getMap(m map[string]any, key string) map[string]any {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	sub, _ := v.(map[string]any)
+	return sub
+}
+
+func ensureMap(m map[string]any, key string) map[string]any {
+	if sub := getMap(m, key); sub != nil {
+		return sub
+	}
+	sub := make(map[string]any)
+	m[key] = sub
+	return sub
 }
