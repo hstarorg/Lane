@@ -1,14 +1,19 @@
 package provider
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -17,9 +22,10 @@ const (
 )
 
 type RegistryAuth struct {
-	Server   string `json:"server"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Server     string `json:"server"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	IsInsecure bool   `json:"is_insecure,omitempty"`
 }
 
 // NormalizeRegistryServer canonicalizes a registry host or URL for Docker config.json.
@@ -189,4 +195,220 @@ func MergeRedactSecrets(secrets map[string]string, registries []RegistryAuth) ma
 		}
 	}
 	return merged
+}
+
+// TestRegistryAuth verifies connectivity and credentials against a Docker/OCI v2 registry.
+// By default it requires verified HTTPS; when auth.IsInsecure is true it allows self-signed TLS and plain HTTP fallback.
+func TestRegistryAuth(ctx context.Context, auth RegistryAuth) error {
+	client := &http.Client{Timeout: 10 * time.Second}
+	if auth.IsInsecure {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in per registry
+		defer tr.CloseIdleConnections()
+		client.Transport = tr
+	}
+	return testRegistryAuthWithClient(ctx, client, auth)
+}
+
+func testRegistryAuthWithClient(ctx context.Context, client *http.Client, auth RegistryAuth) error {
+	server, err := NormalizeRegistryServer(auth.Server)
+	if err != nil {
+		return err
+	}
+	v2Host := server
+	if server == DockerHubRegistryServer {
+		v2Host = "registry-1.docker.io"
+	}
+
+	candidates := []string{"https://" + v2Host + "/v2/"}
+	if auth.IsInsecure {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(auth.Server)), "http://") {
+			candidates = []string{"http://" + v2Host + "/v2/", "https://" + v2Host + "/v2/"}
+		} else {
+			candidates = append(candidates, "http://"+v2Host+"/v2/")
+		}
+	}
+
+	var (
+		v2URL string
+		resp  *http.Response
+	)
+	for _, candidate := range candidates {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+		if reqErr != nil {
+			return fmt.Errorf("build request: %w", reqErr)
+		}
+		req.Header.Set("User-Agent", "lane")
+		resp, err = client.Do(req)
+		if err == nil {
+			v2URL = candidate
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("cannot reach %s: %w", v2Host, err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return fmt.Errorf("registry returned HTTP %d", resp.StatusCode)
+	}
+
+	challenge := strings.TrimSpace(resp.Header.Get("WWW-Authenticate"))
+	lower := strings.ToLower(challenge)
+
+	switch {
+	case strings.HasPrefix(lower, "basic"):
+		authReq, err := http.NewRequestWithContext(ctx, http.MethodGet, v2URL, nil)
+		if err != nil {
+			return fmt.Errorf("build auth request: %w", err)
+		}
+		authReq.Header.Set("User-Agent", "lane")
+		authReq.SetBasicAuth(auth.Username, auth.Password)
+
+		authResp, err := client.Do(authReq)
+		if err != nil {
+			return fmt.Errorf("cannot reach %s: %w", v2Host, err)
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(authResp.Body, 4096))
+		_ = authResp.Body.Close()
+
+		if authResp.StatusCode == http.StatusOK {
+			return nil
+		}
+		if authResp.StatusCode == http.StatusUnauthorized || authResp.StatusCode == http.StatusForbidden {
+			return errors.New("authentication failed: invalid username or password/token")
+		}
+		return fmt.Errorf("registry returned HTTP %d", authResp.StatusCode)
+
+	case strings.HasPrefix(lower, "bearer "):
+		params := parseBearerChallenge(challenge[len("bearer "):])
+		realm := params["realm"]
+		if realm == "" {
+			return errors.New("registry auth challenge missing realm")
+		}
+		realmURL, err := url.Parse(realm)
+		validScheme := realmURL != nil && (realmURL.Scheme == "https" || (auth.IsInsecure && realmURL.Scheme == "http"))
+		if err != nil || !validScheme || realmURL.Host == "" {
+			if auth.IsInsecure {
+				return errors.New("registry auth realm must be a valid http or https URL")
+			}
+			return errors.New("registry auth realm must be a valid https URL")
+		}
+		q := realmURL.Query()
+		if svc := params["service"]; svc != "" {
+			q.Set("service", svc)
+		}
+		if scope := params["scope"]; scope != "" {
+			q.Set("scope", scope)
+		}
+		realmURL.RawQuery = q.Encode()
+
+		tokenReq, err := http.NewRequestWithContext(ctx, http.MethodGet, realmURL.String(), nil)
+		if err != nil {
+			return fmt.Errorf("build token request: %w", err)
+		}
+		tokenReq.Header.Set("User-Agent", "lane")
+		tokenReq.SetBasicAuth(auth.Username, auth.Password)
+
+		tokenResp, err := client.Do(tokenReq)
+		if err != nil {
+			return fmt.Errorf("token service unreachable: %w", err)
+		}
+		rawTokenBody, err := io.ReadAll(io.LimitReader(tokenResp.Body, 64<<10))
+		_ = tokenResp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("read token response: %w", err)
+		}
+
+		if tokenResp.StatusCode == http.StatusUnauthorized || tokenResp.StatusCode == http.StatusForbidden {
+			return errors.New("authentication failed: invalid username or password/token")
+		}
+		if tokenResp.StatusCode != http.StatusOK {
+			return fmt.Errorf("token service returned HTTP %d", tokenResp.StatusCode)
+		}
+
+		var tok struct {
+			Token       string `json:"token"`
+			AccessToken string `json:"access_token"`
+		}
+		if err := json.Unmarshal(rawTokenBody, &tok); err != nil {
+			return errors.New("invalid token response from registry")
+		}
+		bearer := tok.Token
+		if bearer == "" {
+			bearer = tok.AccessToken
+		}
+		if bearer == "" {
+			return errors.New("registry returned empty auth token")
+		}
+
+		verifyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, v2URL, nil)
+		if err != nil {
+			return fmt.Errorf("build verify request: %w", err)
+		}
+		verifyReq.Header.Set("User-Agent", "lane")
+		verifyReq.Header.Set("Authorization", "Bearer "+bearer)
+
+		verifyResp, err := client.Do(verifyReq)
+		if err != nil {
+			return fmt.Errorf("cannot reach %s: %w", v2Host, err)
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(verifyResp.Body, 4096))
+		_ = verifyResp.Body.Close()
+
+		if verifyResp.StatusCode == http.StatusOK {
+			return nil
+		}
+		if verifyResp.StatusCode == http.StatusUnauthorized || verifyResp.StatusCode == http.StatusForbidden {
+			return errors.New("authentication failed: registry rejected token")
+		}
+		return fmt.Errorf("registry returned HTTP %d", verifyResp.StatusCode)
+
+	default:
+		return errors.New("unsupported registry authentication scheme")
+	}
+}
+
+func parseBearerChallenge(rest string) map[string]string {
+	out := make(map[string]string)
+	s := rest
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " ,\t")
+		if s == "" {
+			break
+		}
+		eq := strings.IndexByte(s, '=')
+		if eq <= 0 {
+			break
+		}
+		key := strings.ToLower(strings.TrimSpace(s[:eq]))
+		s = s[eq+1:]
+		if len(s) == 0 {
+			break
+		}
+		if s[0] == '"' {
+			s = s[1:]
+			end := strings.IndexByte(s, '"')
+			if end < 0 {
+				out[key] = s
+				break
+			}
+			out[key] = s[:end]
+			s = s[end+1:]
+		} else {
+			end := strings.IndexByte(s, ',')
+			if end < 0 {
+				out[key] = strings.TrimSpace(s)
+				break
+			}
+			out[key] = strings.TrimSpace(s[:end])
+			s = s[end+1:]
+		}
+	}
+	return out
 }

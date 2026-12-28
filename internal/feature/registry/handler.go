@@ -10,21 +10,32 @@ import (
 )
 
 type createRequest struct {
-	Server   string `json:"server"`
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Server     string `json:"server"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	IsInsecure bool   `json:"is_insecure"`
 }
 
 type updateRequest struct {
-	Server   *string `json:"server"`
-	Username *string `json:"username"`
-	Password *string `json:"password"`
+	Server     *string `json:"server"`
+	Username   *string `json:"username"`
+	Password   *string `json:"password"`
+	IsInsecure *bool   `json:"is_insecure"`
+}
+
+type testRequest struct {
+	ID         *int64 `json:"id"`
+	Server     string `json:"server"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	IsInsecure *bool  `json:"is_insecure"`
 }
 
 func RegisterRoutes(api *echo.Group, svc *Service, authSvc *auth.Service) {
 	prot := api.Group("/registries", auth.RequireAuth(authSvc))
 	prot.GET("", handleList(svc))
 	prot.POST("", handleCreate(svc))
+	prot.POST("/test", handleTest(svc))
 	prot.PATCH("/:id", handleUpdate(svc))
 	prot.DELETE("/:id", handleDelete(svc))
 }
@@ -47,14 +58,36 @@ func handleCreate(svc *Service) echo.HandlerFunc {
 			return errs.BadRequest("invalid request body")
 		}
 		item, err := svc.Create(c.Request().Context(), CreateInput{
-			Server:   req.Server,
-			Username: req.Username,
-			Password: req.Password,
+			Server:     req.Server,
+			Username:   req.Username,
+			Password:   req.Password,
+			IsInsecure: req.IsInsecure,
 		})
 		if err != nil {
 			return err
 		}
 		return c.JSON(http.StatusCreated, map[string]any{"registry": item})
+	}
+}
+
+func handleTest(svc *Service) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		var req testRequest
+		if err := c.Bind(&req); err != nil {
+			return errs.BadRequest("invalid request body")
+		}
+		res, err := svc.Test(c.Request().Context(), TestInput{
+			ID:         req.ID,
+			Server:     req.Server,
+			Username:   req.Username,
+			Password:   req.Password,
+			IsInsecure: req.IsInsecure,
+		})
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, res)
 	}
 }
 
@@ -69,9 +102,10 @@ func handleUpdate(svc *Service) echo.HandlerFunc {
 			return errs.BadRequest("invalid request body")
 		}
 		item, err := svc.Update(c.Request().Context(), id, UpdateInput{
-			Server:   req.Server,
-			Username: req.Username,
-			Password: req.Password,
+			Server:     req.Server,
+			Username:   req.Username,
+			Password:   req.Password,
+			IsInsecure: req.IsInsecure,
 		})
 		if err != nil {
 			return err

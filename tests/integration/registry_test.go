@@ -94,16 +94,31 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 	}
 	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
 
-	// Unauthenticated request rejected.
+	// Unauthenticated requests rejected.
 	if rec := doJSON(srv, http.MethodGet, "/api/v1/registries", nil, nil, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /registries unauth = %d, want 401", rec.Code)
 	}
+	if rec := doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]string{
+		"server":   "ghcr.io",
+		"username": "u",
+		"password": "p",
+	}, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("POST /registries/test unauth = %d, want 401", rec.Code)
+	}
+	if rec := doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]string{
+		"server":   "ghcr.io/bad/path",
+		"username": "u",
+		"password": "p",
+	}, cookie, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /registries/test invalid server = %d, want 400", rec.Code)
+	}
 
 	// Create scr.abcde.sh and docker.io credentials.
-	rec = doJSON(srv, http.MethodPost, "/api/v1/registries", map[string]string{
-		"server":   "https://SCR.abcde.sh/",
-		"username": "deploy-bot",
-		"password": "scr-secret-token-xyz",
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries", map[string]any{
+		"server":      "https://SCR.abcde.sh/",
+		"username":    "deploy-bot",
+		"password":    "scr-secret-token-xyz",
+		"is_insecure": true,
 	}, cookie, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST /registries scr = %d %s", rec.Code, rec.Body.String())
@@ -115,7 +130,7 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 		Registry registry.RegistryView `json:"registry"`
 	}
 	decodeJSON(t, rec, &scrResp)
-	if scrResp.Registry.Server != "scr.abcde.sh" || !scrResp.Registry.HasPassword {
+	if scrResp.Registry.Server != "scr.abcde.sh" || !scrResp.Registry.HasPassword || !scrResp.Registry.IsInsecure {
 		t.Fatalf("unexpected scr registry view: %+v", scrResp.Registry)
 	}
 

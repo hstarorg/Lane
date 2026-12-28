@@ -1,10 +1,14 @@
 package provider
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -146,5 +150,156 @@ func TestPrepareTempDockerConfigAndK8sSecret(t *testing.T) {
 	}
 	if cfg.Auths["ghcr.io"].Auth == "" {
 		t.Fatalf("missing ghcr.io auth in k8s secret")
+	}
+}
+
+func TestParseBearerChallenge(t *testing.T) {
+	got := parseBearerChallenge(`realm="https://auth.docker.io/token", service="registry.docker.io",scope="repository:org/app:pull"`)
+	if got["realm"] != "https://auth.docker.io/token" || got["service"] != "registry.docker.io" || got["scope"] != "repository:org/app:pull" {
+		t.Fatalf("unexpected parsed bearer challenge: %+v", got)
+	}
+}
+
+func TestTestRegistryAuthBearerAndBasic(t *testing.T) {
+	// 1. Bearer flow (like GHCR / Docker Hub / Harbor).
+	var bearerSrv *httptest.Server
+	bearerSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			if r.Header.Get("Authorization") == "Bearer valid-jwt" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+bearerSrv.URL+`/token",service="test-reg"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/token":
+			u, p, ok := r.BasicAuth()
+			if !ok || u != "bot" || p != "good-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": "valid-jwt"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer bearerSrv.Close()
+
+	bearerHost := strings.TrimPrefix(bearerSrv.URL, "https://")
+	if err := testRegistryAuthWithClient(context.Background(), bearerSrv.Client(), RegistryAuth{
+		Server:   bearerHost,
+		Username: "bot",
+		Password: "good-token",
+	}); err != nil {
+		t.Fatalf("expected bearer auth success, got: %v", err)
+	}
+	if err := testRegistryAuthWithClient(context.Background(), bearerSrv.Client(), RegistryAuth{
+		Server:   bearerHost,
+		Username: "bot",
+		Password: "wrong-token",
+	}); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+		t.Fatalf("expected auth failure for wrong token, got: %v", err)
+	}
+
+	// 2. Basic flow.
+	basicSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if ok && u == "admin" && p == "secret" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="private"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer basicSrv.Close()
+
+	basicHost := strings.TrimPrefix(basicSrv.URL, "https://")
+	if err := testRegistryAuthWithClient(context.Background(), basicSrv.Client(), RegistryAuth{
+		Server:   basicHost,
+		Username: "admin",
+		Password: "secret",
+	}); err != nil {
+		t.Fatalf("expected basic auth success, got: %v", err)
+	}
+	if err := testRegistryAuthWithClient(context.Background(), basicSrv.Client(), RegistryAuth{
+		Server:   basicHost,
+		Username: "admin",
+		Password: "bad",
+	}); err == nil || !strings.Contains(err.Error(), "authentication failed") {
+		t.Fatalf("expected basic auth failure, got: %v", err)
+	}
+
+	// 3. Reject non-HTTPS bearer realm to prevent leaking credentials over cleartext HTTP.
+	insecureRealmSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="http://evil.example/token",service="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer insecureRealmSrv.Close()
+	if err := testRegistryAuthWithClient(context.Background(), insecureRealmSrv.Client(), RegistryAuth{
+		Server:   strings.TrimPrefix(insecureRealmSrv.URL, "https://"),
+		Username: "u",
+		Password: "p",
+	}); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("expected non-https realm rejection, got: %v", err)
+	}
+
+	// 4. Plain HTTP registry (with HTTP bearer realm) works only when IsInsecure is true.
+	var plainSrv *httptest.Server
+	plainSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/":
+			if r.Header.Get("Authorization") == "Bearer local-jwt" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer realm="`+plainSrv.URL+`/token",service="local-reg"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/token":
+			u, p, ok := r.BasicAuth()
+			if !ok || u != "local" || p != "pass" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"token": "local-jwt"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer plainSrv.Close()
+
+	plainHost := strings.TrimPrefix(plainSrv.URL, "http://")
+	if err := TestRegistryAuth(context.Background(), RegistryAuth{
+		Server:     plainHost,
+		Username:   "local",
+		Password:   "pass",
+		IsInsecure: false,
+	}); err == nil {
+		t.Fatalf("expected plain HTTP registry to fail when IsInsecure=false")
+	}
+	if err := TestRegistryAuth(context.Background(), RegistryAuth{
+		Server:     plainHost,
+		Username:   "local",
+		Password:   "pass",
+		IsInsecure: true,
+	}); err != nil {
+		t.Fatalf("expected plain HTTP registry to succeed when IsInsecure=true, got: %v", err)
+	}
+
+	// 5. Self-signed HTTPS registry fails with default verification, succeeds when IsInsecure=true.
+	if err := TestRegistryAuth(context.Background(), RegistryAuth{
+		Server:     basicHost,
+		Username:   "admin",
+		Password:   "secret",
+		IsInsecure: false,
+	}); err == nil {
+		t.Fatalf("expected self-signed TLS registry to fail when IsInsecure=false")
+	}
+	if err := TestRegistryAuth(context.Background(), RegistryAuth{
+		Server:     basicHost,
+		Username:   "admin",
+		Password:   "secret",
+		IsInsecure: true,
+	}); err != nil {
+		t.Fatalf("expected self-signed TLS registry to succeed when IsInsecure=true, got: %v", err)
 	}
 }
