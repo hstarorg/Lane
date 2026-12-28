@@ -294,7 +294,7 @@ func (s *Service) AuthenticateAgent(ctx context.Context, secret string) (*db.Tar
 
 func (s *Service) TouchAgent(ctx context.Context, target *db.Target, info *db.TargetAgentInfo) error {
 	now := time.Now().UTC()
-	infoChanged := info != nil && *info != (db.TargetAgentInfo{}) && *info != target.AgentInfo
+	infoChanged := info != nil && !info.IsZero() && !info.Equal(target.AgentInfo)
 
 	s.mu.Lock()
 	prev := s.lastTouch[target.ID]

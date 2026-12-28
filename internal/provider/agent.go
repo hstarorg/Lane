@@ -48,9 +48,21 @@ type AgentConfig struct {
 }
 
 type wireCommand struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Payload json.RawMessage `json:"payload"`
+	ID         string          `json:"id"`
+	Kind       string          `json:"kind"`
+	TimeoutSec int             `json:"timeout_sec,omitempty"`
+	Payload    json.RawMessage `json:"payload"`
+}
+
+// SupportedAgentCommands returns the command kinds implemented by this agent binary.
+func SupportedAgentCommands() []string {
+	return []string{
+		"release_step",
+		"action",
+		"inspect",
+		"logs",
+		"cancel",
+	}
 }
 
 func DecodeAgentToken(raw string) (serverURL string, secret string, err error) {
@@ -125,6 +137,13 @@ func RunAgent(ctx context.Context, cfg AgentConfig) error {
 		} else {
 			caps = probedCaps
 		}
+	}
+
+	if info.ProtocolVersion == 0 {
+		info.ProtocolVersion = AgentProtocolVersion
+	}
+	if len(info.SupportedCommands) == 0 {
+		info.SupportedCommands = SupportedAgentCommands()
 	}
 
 	pollTimeout := cfg.PollTimeout
@@ -327,10 +346,12 @@ func (a *agentRunner) sendDisconnect() {
 
 func (a *agentRunner) pollOnce(ctx context.Context) (*wireCommand, int, error) {
 	body, err := json.Marshal(map[string]any{
-		"instance_id":  a.instanceID,
-		"capabilities": a.caps,
-		"agent_info":   a.info,
-		"timeout_ms":   int(a.pollTimeout.Milliseconds()),
+		"instance_id":        a.instanceID,
+		"protocol_version":   a.info.ProtocolVersion,
+		"supported_commands": a.info.SupportedCommands,
+		"capabilities":       a.caps,
+		"agent_info":         a.info,
+		"timeout_ms":         int(a.pollTimeout.Milliseconds()),
 	})
 	if err != nil {
 		return nil, http.StatusBadRequest, err
@@ -392,7 +413,15 @@ func (a *agentRunner) dispatchCommand(runCtx context.Context, cmd wireCommand) {
 		return
 	}
 
-	cmdCtx, cancelCmd := context.WithCancel(runCtx)
+	var (
+		cmdCtx    context.Context
+		cancelCmd context.CancelFunc
+	)
+	if cmd.TimeoutSec > 0 {
+		cmdCtx, cancelCmd = context.WithTimeout(runCtx, time.Duration(cmd.TimeoutSec)*time.Second)
+	} else {
+		cmdCtx, cancelCmd = context.WithCancel(runCtx)
+	}
 	a.mu.Lock()
 	a.activeCmds[cmd.ID] = cancelCmd
 	a.mu.Unlock()

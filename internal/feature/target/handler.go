@@ -36,10 +36,12 @@ type targetTokenResponse struct {
 }
 
 type pollRequest struct {
-	InstanceID   string              `json:"instance_id"`
-	Capabilities []db.TargetType     `json:"capabilities"`
-	AgentInfo    *db.TargetAgentInfo `json:"agent_info"`
-	TimeoutMS    int                 `json:"timeout_ms"`
+	InstanceID        string              `json:"instance_id"`
+	ProtocolVersion   int                 `json:"protocol_version"`
+	SupportedCommands []string            `json:"supported_commands"`
+	Capabilities      []db.TargetType     `json:"capabilities"`
+	AgentInfo         *db.TargetAgentInfo `json:"agent_info"`
+	TimeoutMS         int                 `json:"timeout_ms"`
 }
 
 type eventsRequest struct {
@@ -178,6 +180,23 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 		if err := svc.Hub().Claim(t.ID, strings.TrimSpace(req.InstanceID)); err != nil {
 			return err
 		}
+		protoVer := req.ProtocolVersion
+		supported := req.SupportedCommands
+		if req.AgentInfo != nil {
+			if protoVer == 0 {
+				protoVer = req.AgentInfo.ProtocolVersion
+			}
+			if len(supported) == 0 {
+				supported = req.AgentInfo.SupportedCommands
+			}
+			if req.AgentInfo.ProtocolVersion == 0 {
+				req.AgentInfo.ProtocolVersion = protoVer
+			}
+			if len(req.AgentInfo.SupportedCommands) == 0 && len(supported) > 0 {
+				req.AgentInfo.SupportedCommands = supported
+			}
+		}
+		svc.Hub().SetAgentMeta(t.ID, protoVer, supported)
 		if err := svc.TouchAgent(c.Request().Context(), t, req.AgentInfo); err != nil {
 			return err
 		}

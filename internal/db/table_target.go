@@ -1,6 +1,7 @@
 package db
 
 import (
+	"slices"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -21,12 +22,36 @@ const (
 )
 
 type TargetAgentInfo struct {
-	Hostname       string `json:"hostname"`
-	OS             string `json:"os"`
-	Arch           string `json:"arch"`
-	AgentVersion   string `json:"agent_version"`
-	RuntimeVersion string `json:"runtime_version"`
-	WorkDir        string `json:"work_dir"`
+	Hostname          string   `json:"hostname"`
+	OS                string   `json:"os"`
+	Arch              string   `json:"arch"`
+	AgentVersion      string   `json:"agent_version"`
+	RuntimeVersion    string   `json:"runtime_version"`
+	WorkDir           string   `json:"work_dir"`
+	ProtocolVersion   int      `json:"protocol_version,omitempty"`
+	SupportedCommands []string `json:"supported_commands,omitempty"`
+}
+
+func (i TargetAgentInfo) IsZero() bool {
+	return i.Hostname == "" &&
+		i.OS == "" &&
+		i.Arch == "" &&
+		i.AgentVersion == "" &&
+		i.RuntimeVersion == "" &&
+		i.WorkDir == "" &&
+		i.ProtocolVersion == 0 &&
+		len(i.SupportedCommands) == 0
+}
+
+func (i TargetAgentInfo) Equal(other TargetAgentInfo) bool {
+	return i.Hostname == other.Hostname &&
+		i.OS == other.OS &&
+		i.Arch == other.Arch &&
+		i.AgentVersion == other.AgentVersion &&
+		i.RuntimeVersion == other.RuntimeVersion &&
+		i.WorkDir == other.WorkDir &&
+		i.ProtocolVersion == other.ProtocolVersion &&
+		slices.Equal(i.SupportedCommands, other.SupportedCommands)
 }
 
 type Target struct {

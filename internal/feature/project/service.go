@@ -404,9 +404,10 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 	} else {
 		doneCh := make(chan provider.AgentEvent, 1)
 		cmd := provider.AgentCommand{
-			ID:      fmt.Sprintf("action-%d-%d", row.ID, time.Now().UnixNano()),
-			Kind:    "action",
-			Payload: req,
+			ID:         fmt.Sprintf("action-%d-%d", row.ID, time.Now().UnixNano()),
+			Kind:       "action",
+			TimeoutSec: 30,
+			Payload:    req,
 		}
 		if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
 			if ev.Done {
@@ -513,9 +514,10 @@ func (s *Service) InspectRuntime(ctx context.Context, name string) (RuntimeSnaps
 	} else {
 		doneCh := make(chan provider.AgentEvent, 1)
 		cmd := provider.AgentCommand{
-			ID:      fmt.Sprintf("inspect-%d-%d", row.ID, time.Now().UnixNano()),
-			Kind:    "inspect",
-			Payload: req,
+			ID:         fmt.Sprintf("inspect-%d-%d", row.ID, time.Now().UnixNano()),
+			Kind:       "inspect",
+			TimeoutSec: 15,
+			Payload:    req,
 		}
 		if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
 			if ev.Done {

@@ -540,8 +540,9 @@ func (s *Service) runRemoteStep(
 
 	doneCh := make(chan provider.AgentEvent, 1)
 	cmd := provider.AgentCommand{
-		ID:   cmdID,
-		Kind: "release_step",
+		ID:         cmdID,
+		Kind:       "release_step",
+		TimeoutSec: 300,
 		Payload: provider.ReleaseStepPayload{
 			StepKey: stepKey,
 			Request: req,

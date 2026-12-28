@@ -9,6 +9,8 @@ export interface TargetAgentInfo {
   agent_version: string
   runtime_version: string
   work_dir: string
+  protocol_version?: number
+  supported_commands?: string[]
 }
 
 export interface TargetRecord {

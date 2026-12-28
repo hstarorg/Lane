@@ -10,14 +10,16 @@ import (
 )
 
 const (
-	DefaultPollTimeout = 25 * time.Second
-	DefaultLeaseTTL    = 45 * time.Second
+	AgentProtocolVersion = 1
+	DefaultPollTimeout   = 25 * time.Second
+	DefaultLeaseTTL      = 45 * time.Second
 )
 
 type AgentCommand struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"` // "release_step" | "action" | "inspect" | "logs" | "cancel"
-	Payload any    `json:"payload"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"` // "release_step" | "action" | "inspect" | "logs" | "cancel" | ...
+	TimeoutSec int    `json:"timeout_sec,omitempty"`
+	Payload    any    `json:"payload"`
 }
 
 type CancelCommandPayload struct {
@@ -35,11 +37,13 @@ type AgentEvent struct {
 }
 
 type agentSession struct {
-	instanceID  string
-	expiresAt   time.Time
-	queue       []AgentCommand
-	waiterCh    chan struct{}
-	waiterAbort context.CancelFunc
+	instanceID        string
+	protocolVersion   int
+	supportedCommands map[string]struct{}
+	expiresAt         time.Time
+	queue             []AgentCommand
+	waiterCh          chan struct{}
+	waiterAbort       context.CancelFunc
 }
 
 type commandWatch struct {
@@ -92,6 +96,64 @@ func (h *AgentHub) Claim(targetID int64, instanceID string) error {
 		s.instanceID = instanceID
 	}
 	return nil
+}
+
+// SetAgentMeta records the agent's advertised protocol version and supported command kinds.
+func (h *AgentHub) SetAgentMeta(targetID int64, protocolVersion int, supportedCommands []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[targetID]
+	if s == nil {
+		s = &agentSession{}
+		h.sessions[targetID] = s
+	}
+	if protocolVersion > 0 {
+		s.protocolVersion = protocolVersion
+	}
+	if len(supportedCommands) > 0 {
+		set := make(map[string]struct{}, len(supportedCommands))
+		for _, kind := range supportedCommands {
+			if kind != "" {
+				set[kind] = struct{}{}
+			}
+		}
+		s.supportedCommands = set
+	}
+}
+
+// ProtocolVersion returns the connected agent's advertised protocol version (0 for legacy agents).
+func (h *AgentHub) ProtocolVersion(targetID int64) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.sessions[targetID]; s != nil {
+		return s.protocolVersion
+	}
+	return 0
+}
+
+// SupportsCommand reports whether the connected agent supports a given command kind.
+func (h *AgentHub) SupportsCommand(targetID int64, kind string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[targetID]
+	if s == nil {
+		return false
+	}
+	return sessionSupportsCommand(s, kind)
+}
+
+func sessionSupportsCommand(s *agentSession, kind string) bool {
+	if len(s.supportedCommands) > 0 {
+		_, ok := s.supportedCommands[kind]
+		return ok
+	}
+	// Backward compatibility for legacy agents that do not advertise supported_commands.
+	switch kind {
+	case "release_step", "action", "inspect", "logs":
+		return true
+	default:
+		return false
+	}
 }
 
 // TouchLease extends the active session lease while an agent streams step events.
@@ -234,6 +296,9 @@ func (h *AgentHub) Enqueue(targetID int64, cmd AgentCommand, onEvent func(AgentE
 	s, ok := h.sessions[targetID]
 	if !ok || (time.Now().After(s.expiresAt) && s.waiterCh == nil) {
 		return errs.Conflict("target agent is offline")
+	}
+	if !sessionSupportsCommand(s, cmd.Kind) {
+		return errs.BadRequest("target agent does not support command \"" + cmd.Kind + "\" (please upgrade agent)")
 	}
 	h.watches[cmd.ID] = &commandWatch{
 		targetID: targetID,
