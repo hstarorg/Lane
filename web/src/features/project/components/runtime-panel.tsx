@@ -3,7 +3,6 @@ import {
   Ban,
   Check,
   Copy,
-  ExternalLink,
   LoaderCircle,
   Pause,
   Play,
@@ -48,11 +47,6 @@ function serviceDotClass(svc: ServiceRuntime): string {
     return "bg-amber-500"
   }
   return "bg-muted-foreground/50"
-}
-
-function portLinkHref(publishedPort: number): string {
-  const proto = publishedPort === 443 ? "https:" : window.location.protocol
-  return `${proto}//${window.location.hostname}:${publishedPort}`
 }
 
 function formatDockerPort(p: PortMapping): string {
@@ -137,7 +131,7 @@ export function useProjectRuntime(
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [projectName, projectState, syncProjectRuntimeState])
+  }, [projectName, syncProjectRuntimeState])
 
   return { services, activeTargetName, loading, error, refresh }
 }
@@ -196,32 +190,32 @@ export function ServiceStatusStrip({
       className="shrink-0 border-b border-border bg-muted/15"
     >
       {error ? (
-        <div className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-destructive">
-          <span>{error}</span>
+        <div className="flex h-10 items-center justify-between gap-3 px-5 text-xs text-destructive">
+          <span className="min-w-0 truncate">{error}</span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={onRefresh}
-            className="h-6 px-2 text-xs"
+            className="h-6 shrink-0 px-2 text-xs"
           >
             <RefreshCw className="size-3" />
             Retry
           </Button>
         </div>
       ) : loading && services.length === 0 ? (
-        <div className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-muted-foreground">
+        <div className="flex h-10 items-center justify-between gap-3 px-5 text-xs text-muted-foreground">
           <span>Inspecting runtime services...</span>
         </div>
       ) : services.length === 0 ? (
-        <div className="flex items-center justify-between gap-3 px-5 py-2 text-xs text-muted-foreground">
+        <div className="flex h-10 items-center justify-between gap-3 px-5 text-xs text-muted-foreground">
           <span>No running containers or pods found.</span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
             onClick={onRefresh}
-            className="h-6 px-2 text-xs"
+            className="h-6 shrink-0 px-2 text-xs"
           >
             <RefreshCw className="size-3" />
             Refresh
@@ -236,10 +230,10 @@ export function ServiceStatusStrip({
             return (
               <li
                 key={`${svc.name}-${svc.container_name}`}
-                className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs"
+                className="flex h-10 items-center justify-between gap-3 px-5 text-xs"
               >
-                <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+                  <div className="flex shrink-0 items-center gap-2">
                     <span
                       aria-label={svc.health || svc.state}
                       className={cn(
@@ -251,64 +245,49 @@ export function ServiceStatusStrip({
                       {svc.name}
                     </span>
                   </div>
-                  <span className="text-muted-foreground">
+                  <span
+                    title={svc.status_text || svc.state}
+                    className="shrink-0 truncate tabular-nums text-muted-foreground"
+                  >
                     {svc.status_text || svc.state}
                   </span>
                   {svc.image ? (
                     <span
                       title={svc.image}
-                      className="max-w-xs truncate font-mono text-muted-foreground/85"
+                      className="hidden min-w-0 truncate font-mono text-muted-foreground/85 sm:inline"
                     >
                       {svc.image}
                     </span>
                   ) : null}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1.5">
                   {svc.ports.map((p) => {
                     const label = formatDockerPort(p)
                     const portKey = `${svc.container_name}-${p.host_ip ?? ""}-${p.published_port ?? 0}-${p.target_port}-${p.protocol}`
                     const isCopied = copiedPortKey === portKey
-                    const canOpenLink =
-                      Boolean(p.published_port) && p.protocol !== "udp"
                     return (
-                      <span
+                      <button
                         key={portKey}
+                        type="button"
+                        onClick={() => void handleCopyPort(portKey, label)}
+                        title={
+                          isCopied
+                            ? `Copied ${label}`
+                            : `Click to copy ${label}`
+                        }
                         className={cn(
-                          "inline-flex items-center overflow-hidden rounded-md border font-mono text-xs",
+                          "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-xs transition-colors hover:bg-muted",
                           p.published_port
                             ? "border-border bg-background text-foreground"
                             : "border-border/70 text-muted-foreground",
                         )}
                       >
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyPort(portKey, label)}
-                          title={
-                            isCopied
-                              ? `Copied ${label}`
-                              : `Click to copy ${label}`
-                          }
-                          className="inline-flex cursor-pointer items-center gap-1 px-2 py-0.5 transition-colors hover:bg-muted"
-                        >
-                          <span>{label}</span>
-                          {isCopied ? (
-                            <Check className="size-3 text-teal-600 dark:text-teal-400" />
-                          ) : null}
-                        </button>
-                        {canOpenLink && p.published_port ? (
-                          <a
-                            href={portLinkHref(p.published_port)}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open ${portLinkHref(p.published_port)}`}
-                            title={`Open ${portLinkHref(p.published_port)}`}
-                            className="inline-flex items-center border-l border-border px-1.5 py-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                          >
-                            <ExternalLink className="size-3" />
-                          </a>
+                        <span>{label}</span>
+                        {isCopied ? (
+                          <Check className="size-3 text-teal-600 dark:text-teal-400" />
                         ) : null}
-                      </span>
+                      </button>
                     )
                   })}
 
@@ -380,6 +359,8 @@ export function WorkspaceTerminal({
   const logBoxRef = useRef<HTMLPreElement>(null)
   const deployBoxRef = useRef<HTMLPreElement>(null)
   const stickToBottomRef = useRef(true)
+  const pendingResetRef = useRef(false)
+  const streamActive = projectState !== "inactive"
 
   const serviceOptions = useMemo(() => {
     const unique = new Map<string, string>()
@@ -393,7 +374,7 @@ export function WorkspaceTerminal({
   }, [services, targetType])
 
   useEffect(() => {
-    if (paused || projectState === "inactive") {
+    if (paused || !streamActive) {
       return
     }
     const params = new URLSearchParams({ tail: "200" })
@@ -406,7 +387,7 @@ export function WorkspaceTerminal({
     es.addEventListener("ready", () => {
       setConnected(true)
       setStreamError(null)
-      setLines([])
+      pendingResetRef.current = true
     })
 
     es.addEventListener("log", (ev) => {
@@ -415,8 +396,11 @@ export function WorkspaceTerminal({
           line?: string
         }
         if (data.line === undefined) return
+        const replace = pendingResetRef.current
+        pendingResetRef.current = false
         setLines((prev) => {
-          const next = [...prev, data.line!]
+          const base = replace ? [] : prev
+          const next = [...base, data.line!]
           return next.length > MAX_LOG_LINES
             ? next.slice(next.length - MAX_LOG_LINES)
             : next
@@ -448,7 +432,7 @@ export function WorkspaceTerminal({
       es.close()
       setConnected(false)
     }
-  }, [projectName, projectState, selectedService, paused])
+  }, [projectName, streamActive, selectedService, paused])
 
   const deployLogs = useMemo(() => {
     if (!deployment) return ""
@@ -502,8 +486,8 @@ export function WorkspaceTerminal({
       className="flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100"
     >
       {/* Unified Terminal Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3.5 py-1.5">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <div
             role="group"
             aria-label="Terminal view"
