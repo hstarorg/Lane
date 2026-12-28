@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import {
   Check,
   Copy,
@@ -30,6 +38,199 @@ import type {
 
 const MAX_LOG_LINES = 2000
 export const ALL_SERVICES = "__all__"
+
+const SERVICE_COLORS = [
+  "text-cyan-400",
+  "text-emerald-400",
+  "text-violet-400",
+  "text-amber-400",
+  "text-sky-400",
+  "text-pink-400",
+]
+
+const ANSI_FG: Record<number, string> = {
+  30: "text-zinc-500",
+  31: "text-red-400",
+  32: "text-emerald-400",
+  33: "text-amber-300",
+  34: "text-blue-400",
+  35: "text-fuchsia-400",
+  36: "text-cyan-400",
+  37: "text-zinc-200",
+  90: "text-zinc-500",
+  91: "text-red-300",
+  92: "text-emerald-300",
+  93: "text-amber-200",
+  94: "text-sky-300",
+  95: "text-fuchsia-300",
+  96: "text-cyan-300",
+  97: "text-white",
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_STRIP_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
+// eslint-disable-next-line no-control-regex
+const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g
+const COMPOSE_PREFIX_RE = /^([A-Za-z0-9][A-Za-z0-9._-]*)(\s*\|\s*)(.*)$/
+const K8S_PREFIX_RE = /^(\[pod\/[^\]]+\])(\s+)(.*)$/
+const TIMESTAMP_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)(\s+)(.*)$/
+const ERROR_LEVEL_RE =
+  /(?:^|[\s[("=:])(FATAL|PANIC|ERROR|ERR|CRIT(?:ICAL)?)(?:$|[\s\])"=:,])/i
+const WARN_LEVEL_RE = /(?:^|[\s[("=:])(WARN(?:ING)?)(?:$|[\s\])"=:,])/i
+const DEBUG_LEVEL_RE = /(?:^|[\s[("=:])(DEBUG|TRACE)(?:$|[\s\])"=:,])/i
+const INFO_TOKEN_RE = /(^|[\s[("=:])(INFO)(?=$|[\s\])"=:,])/i
+
+function serviceColorClass(name: string): string {
+  let hash = 0
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0
+  }
+  return SERVICE_COLORS[Math.abs(hash) % SERVICE_COLORS.length]
+}
+
+interface AnsiSegment {
+  text: string
+  className: string
+}
+
+function parseAnsiSegments(input: string): AnsiSegment[] {
+  const segments: AnsiSegment[] = []
+  let fg = ""
+  let bold = false
+  let dim = false
+  let lastIdx = 0
+
+  ANSI_SGR_RE.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = ANSI_SGR_RE.exec(input)) !== null) {
+    if (match.index > lastIdx) {
+      const chunk = input.slice(lastIdx, match.index).replace(ANSI_STRIP_RE, "")
+      if (chunk) {
+        segments.push({
+          text: chunk,
+          className: cn(fg, bold && "font-semibold", dim && "opacity-65"),
+        })
+      }
+    }
+    const codes = (match[1] || "0").split(";").map((c) => Number.parseInt(c, 10))
+    for (const code of codes) {
+      if (Number.isNaN(code) || code === 0) {
+        fg = ""
+        bold = false
+        dim = false
+      } else if (code === 1) {
+        bold = true
+      } else if (code === 2) {
+        dim = true
+      } else if (code === 22) {
+        bold = false
+        dim = false
+      } else if (code === 39) {
+        fg = ""
+      } else if (ANSI_FG[code]) {
+        fg = ANSI_FG[code]
+      }
+    }
+    lastIdx = ANSI_SGR_RE.lastIndex
+  }
+  if (lastIdx < input.length) {
+    const tail = input.slice(lastIdx).replace(ANSI_STRIP_RE, "")
+    if (tail) {
+      segments.push({
+        text: tail,
+        className: cn(fg, bold && "font-semibold", dim && "opacity-65"),
+      })
+    }
+  }
+  return segments
+}
+
+const LogLine = memo(function LogLine({ line }: { line: string }) {
+  let prefix = ""
+  let sep = ""
+  let rest = line
+
+  const composeMatch = COMPOSE_PREFIX_RE.exec(rest)
+  if (composeMatch) {
+    prefix = composeMatch[1]
+    sep = composeMatch[2]
+    rest = composeMatch[3]
+  } else {
+    const k8sMatch = K8S_PREFIX_RE.exec(rest)
+    if (k8sMatch) {
+      prefix = k8sMatch[1]
+      sep = k8sMatch[2]
+      rest = k8sMatch[3]
+    }
+  }
+
+  let timestamp = ""
+  let tsSep = ""
+  const tsMatch = TIMESTAMP_RE.exec(rest)
+  if (tsMatch) {
+    timestamp = tsMatch[1]
+    tsSep = tsMatch[2]
+    rest = tsMatch[3]
+  }
+
+  let body: ReactNode
+  if (rest.includes("\x1b[")) {
+    const segments = parseAnsiSegments(rest)
+    body = segments.map((seg, idx) =>
+      seg.className ? (
+        <span key={idx} className={seg.className}>
+          {seg.text}
+        </span>
+      ) : (
+        seg.text
+      ),
+    )
+  } else if (ERROR_LEVEL_RE.test(rest)) {
+    body = <span className="text-red-400">{rest}</span>
+  } else if (WARN_LEVEL_RE.test(rest)) {
+    body = <span className="text-amber-300">{rest}</span>
+  } else if (DEBUG_LEVEL_RE.test(rest)) {
+    body = <span className="text-zinc-400">{rest}</span>
+  } else {
+    const infoMatch = INFO_TOKEN_RE.exec(rest)
+    if (infoMatch) {
+      const tokenStart = infoMatch.index + infoMatch[1].length
+      const tokenEnd = tokenStart + infoMatch[2].length
+      body = (
+        <>
+          {rest.slice(0, tokenStart)}
+          <span className="text-emerald-400">
+            {rest.slice(tokenStart, tokenEnd)}
+          </span>
+          {rest.slice(tokenEnd)}
+        </>
+      )
+    } else {
+      body = rest
+    }
+  }
+
+  return (
+    <div className="min-h-6">
+      {prefix ? (
+        <>
+          <span className={cn("font-medium", serviceColorClass(prefix))}>
+            {prefix}
+          </span>
+          <span className="text-zinc-600">{sep}</span>
+        </>
+      ) : null}
+      {timestamp ? (
+        <span className="text-zinc-500">
+          {timestamp}
+          {tsSep}
+        </span>
+      ) : null}
+      {body}
+    </div>
+  )
+})
 
 function serviceDotClass(svc: ServiceRuntime): string {
   if (svc.health === "unhealthy") return "bg-destructive"
@@ -434,7 +635,8 @@ export function WorkspaceTerminal({
 
   async function handleCopy() {
     if (lines.length === 0) return
-    if (!(await copyToClipboard(lines.join("\n")))) return
+    const plain = lines.map((l) => l.replace(ANSI_STRIP_RE, "")).join("\n")
+    if (!(await copyToClipboard(plain))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
@@ -570,11 +772,15 @@ export function WorkspaceTerminal({
         onScroll={handleLogScroll}
         className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6 text-zinc-200 whitespace-pre-wrap break-words"
       >
-        {projectState === "inactive"
-          ? "Deploy this project to stream live container logs."
-          : lines.length === 0
-            ? "Waiting for log output..."
-            : lines.join("\n")}
+        {projectState === "inactive" ? (
+          <span className="text-zinc-500">
+            Deploy this project to stream live container logs.
+          </span>
+        ) : lines.length === 0 ? (
+          <span className="text-zinc-500">Waiting for log output...</span>
+        ) : (
+          lines.map((line, i) => <LogLine key={i} line={line} />)
+        )}
       </pre>
     </section>
   )
