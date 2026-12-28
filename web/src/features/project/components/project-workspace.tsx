@@ -48,7 +48,6 @@ import {
   ServiceStatusStrip,
   WorkspaceTerminal,
   useProjectRuntime,
-  type TerminalMode,
 } from "./runtime-panel"
 import { ProjectStateBadge } from "./state-badge"
 import { TargetSelect } from "./target-select"
@@ -128,9 +127,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const [selectedService, setSelectedService] = useState<string>(ALL_SERVICES)
-  const [terminalMode, setTerminalMode] = useState<TerminalMode>("logs")
   const [watchedDeployId, setWatchedDeployId] = useState<number | null>(null)
-  const [lastAutoSwitchedDeployId, setLastAutoSwitchedDeployId] = useState<
+  const [lastAutoOpenedDeployId, setLastAutoOpenedDeployId] = useState<
     number | null
   >(null)
 
@@ -152,10 +150,11 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
   if (
     runningDeployment !== null &&
-    runningDeployment.id !== lastAutoSwitchedDeployId
+    runningDeployment.id !== lastAutoOpenedDeployId
   ) {
-    setLastAutoSwitchedDeployId(runningDeployment.id)
-    setTerminalMode("deploy")
+    setLastAutoOpenedDeployId(runningDeployment.id)
+    setWatchedDeployId(runningDeployment.id)
+    setHistoryOpen(true)
     setEditing(false)
   }
 
@@ -295,7 +294,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       }
       const created = await triggerRelease(project.name)
       setWatchedDeployId(created.id)
-      setTerminalMode("deploy")
+      setLastAutoOpenedDeployId(created.id)
+      setHistoryOpen(true)
       setEditing(false)
       setPeekTerminalOpen(false)
     } catch (err) {
@@ -453,7 +453,12 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           <div className="flex flex-wrap items-center gap-1.5">
             {isDeploying ? (
               <>
-                <Button type="button" size="sm" disabled>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setHistoryOpen(true)}
+                  title="View live deployment progress"
+                >
                   <LoaderCircle className="size-3.5 animate-spin" />
                   Deploying…
                 </Button>
@@ -660,13 +665,23 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               variant="ghost"
               size="sm"
               onClick={() => setHistoryOpen(true)}
-              title="Deployment history & rollback"
+              title="Deployment progress, history & rollback"
               className="text-muted-foreground hover:text-foreground"
             >
-              <Clock className="size-3.5" />
+              {isDeploying ? (
+                <LoaderCircle className="size-3.5 animate-spin text-teal-600 dark:text-teal-400" />
+              ) : (
+                <Clock className="size-3.5" />
+              )}
               <span className="hidden sm:inline">History</span>
               {history.length > 0 ? (
                 <span className="font-mono text-xs">{history.length}</span>
+              ) : null}
+              {!isDeploying && latestDeployment?.status === "failed" ? (
+                <span
+                  aria-label="Latest deployment failed"
+                  className="size-1.5 rounded-full bg-destructive"
+                />
               ) : null}
             </Button>
 
@@ -793,10 +808,6 @@ export function ProjectWorkspace({ project }: { project: Project }) {
                     services={runtimeServices}
                     selectedService={selectedService}
                     onSelectedServiceChange={setSelectedService}
-                    mode={terminalMode}
-                    onModeChange={setTerminalMode}
-                    deployment={latestDeployment}
-                    onCancelDeploy={(id) => void handleCancelDeployment(id)}
                   />
                 </div>
               ) : null}
@@ -814,11 +825,8 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             selectedService={selectedService}
             onSelectServiceLogs={(filterKey) => {
               setSelectedService((cur) =>
-                cur === filterKey && terminalMode === "logs"
-                  ? ALL_SERVICES
-                  : filterKey,
+                cur === filterKey ? ALL_SERVICES : filterKey,
               )
-              setTerminalMode("logs")
             }}
             onRefresh={() => void refreshRuntime()}
           />
@@ -831,27 +839,24 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               services={runtimeServices}
               selectedService={selectedService}
               onSelectedServiceChange={setSelectedService}
-              mode={terminalMode}
-              onModeChange={setTerminalMode}
-              deployment={latestDeployment}
-              onCancelDeploy={(id) => void handleCancelDeployment(id)}
             />
           </div>
         </div>
       )}
 
-      {/* History Dialog */}
+      {/* Deployments & History Dialog */}
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
         <DialogContent className="flex h-[80vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
           <div className="shrink-0 border-b border-border px-5 py-3.5 pr-12">
-            <DialogTitle>Deployment history</DialogTitle>
+            <DialogTitle>Deployments &amp; history</DialogTitle>
             <DialogDescription className="mt-1">
-              Inspect past deployment logs or restore an earlier configuration
-              into the editor.
+              Track live 5-step deployment progress, inspect past logs, or
+              restore an earlier snapshot into the editor.
             </DialogDescription>
           </div>
           <div className="min-h-0 flex-1 overflow-hidden">
             <ReleasesPanel
+              key={latestDeployment?.id ?? "empty"}
               releases={history}
               currentReleaseId={project.current_release_id}
               targetType={project.target_type}

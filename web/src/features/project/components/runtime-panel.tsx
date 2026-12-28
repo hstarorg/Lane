@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  Ban,
   Check,
   Copy,
-  LoaderCircle,
   Pause,
   Play,
   RefreshCw,
   Terminal,
   Trash2,
-  X,
 } from "lucide-react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -27,15 +24,12 @@ import { useProjectStore } from "../store-context"
 import type {
   PortMapping,
   ProjectState,
-  Release,
   ServiceRuntime,
   TargetType,
 } from "../types"
 
 const MAX_LOG_LINES = 2000
 export const ALL_SERVICES = "__all__"
-
-export type TerminalMode = "logs" | "deploy"
 
 function serviceDotClass(svc: ServiceRuntime): string {
   if (svc.health === "unhealthy") return "bg-destructive"
@@ -332,10 +326,6 @@ interface WorkspaceTerminalProps {
   services: ServiceRuntime[]
   selectedService: string
   onSelectedServiceChange: (next: string) => void
-  mode: TerminalMode
-  onModeChange: (next: TerminalMode) => void
-  deployment: Release | null
-  onCancelDeploy: (deployId: number) => void
 }
 
 export function WorkspaceTerminal({
@@ -345,10 +335,6 @@ export function WorkspaceTerminal({
   services,
   selectedService,
   onSelectedServiceChange,
-  mode,
-  onModeChange,
-  deployment,
-  onCancelDeploy,
 }: WorkspaceTerminalProps) {
   const [lines, setLines] = useState<string[]>([])
   const [paused, setPaused] = useState(false)
@@ -357,7 +343,6 @@ export function WorkspaceTerminal({
   const [copied, setCopied] = useState(false)
 
   const logBoxRef = useRef<HTMLPreElement>(null)
-  const deployBoxRef = useRef<HTMLPreElement>(null)
   const stickToBottomRef = useRef(true)
   const pendingResetRef = useRef(false)
   const streamActive = projectState !== "inactive"
@@ -434,27 +419,11 @@ export function WorkspaceTerminal({
     }
   }, [projectName, streamActive, selectedService, paused])
 
-  const deployLogs = useMemo(() => {
-    if (!deployment) return ""
-    const parts: string[] = []
-    for (const step of deployment.steps) {
-      if (step.log_text) parts.push(step.log_text)
-      if (step.error_message) parts.push(`[error] ${step.error_message}`)
-    }
-    return parts.join("\n")
-  }, [deployment])
-
   useEffect(() => {
     const el = logBoxRef.current
-    if (!el || !stickToBottomRef.current || mode !== "logs") return
+    if (!el || !stickToBottomRef.current) return
     el.scrollTop = el.scrollHeight
-  }, [lines, mode])
-
-  useEffect(() => {
-    const el = deployBoxRef.current
-    if (!el || mode !== "deploy") return
-    el.scrollTop = el.scrollHeight
-  }, [deployLogs, mode])
+  }, [lines])
 
   function handleLogScroll() {
     const el = logBoxRef.current
@@ -463,16 +432,12 @@ export function WorkspaceTerminal({
     stickToBottomRef.current = distFromBottom < 40
   }
 
-  async function handleCopy(text: string) {
-    if (!text) return
-    if (!(await copyToClipboard(text))) return
+  async function handleCopy() {
+    if (lines.length === 0) return
+    if (!(await copyToClipboard(lines.join("\n")))) return
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
   }
-
-  const isDeploying =
-    deployment !== null &&
-    (deployment.status === "pending" || deployment.status === "running")
 
   const selectedLabel =
     selectedService === ALL_SERVICES
@@ -482,286 +447,135 @@ export function WorkspaceTerminal({
 
   return (
     <section
-      aria-label="Terminal"
+      aria-label="Container logs"
       className="flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100"
     >
-      {/* Unified Terminal Toolbar */}
+      {/* Container Logs Toolbar */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/90 px-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div
-            role="group"
-            aria-label="Terminal view"
-            className="inline-flex items-center rounded-md border border-zinc-800 bg-zinc-950 p-0.5 text-xs"
-          >
-            <button
-              type="button"
-              aria-pressed={mode === "logs"}
-              onClick={() => onModeChange("logs")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-medium transition-colors",
-                mode === "logs"
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200",
-              )}
-            >
-              <Terminal className="size-3" />
-              Logs
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === "deploy"}
-              onClick={() => onModeChange("deploy")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-medium transition-colors",
-                mode === "deploy"
-                  ? "bg-zinc-800 text-zinc-100"
-                  : "text-zinc-400 hover:text-zinc-200",
-              )}
-            >
-              {isDeploying ? (
-                <LoaderCircle className="size-3 animate-spin text-teal-400" />
-              ) : deployment?.status === "failed" ? (
-                <span className="size-1.5 rounded-full bg-red-400" />
-              ) : deployment?.status === "succeeded" ? (
-                <span className="size-1.5 rounded-full bg-teal-400" />
-              ) : null}
-              Deploy
-            </button>
+          <div className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-zinc-200">
+            <Terminal className="size-3.5 text-zinc-400" />
+            <span>Logs</span>
           </div>
 
-          {mode === "logs" ? (
-            <>
-              <Select
-                value={selectedService}
-                onValueChange={(v) => {
-                  if (v) onSelectedServiceChange(v)
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Filter logs by service"
-                  className="h-7 min-w-[130px] border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
-                >
-                  <SelectValue>{selectedLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent align="start">
-                  <SelectGroup>
-                    <SelectItem value={ALL_SERVICES}>All services</SelectItem>
-                    {serviceOptions.map(([key, label]) => (
-                      <SelectItem key={key} value={key}>
-                        <span className="font-mono text-xs">{label}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+          <Select
+            value={selectedService}
+            onValueChange={(v) => {
+              if (v) onSelectedServiceChange(v)
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label="Filter logs by service"
+              className="h-7 min-w-[130px] border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
+            >
+              <SelectValue>{selectedLabel}</SelectValue>
+            </SelectTrigger>
+            <SelectContent align="start">
+              <SelectGroup>
+                <SelectItem value={ALL_SERVICES}>All services</SelectItem>
+                {serviceOptions.map(([key, label]) => (
+                  <SelectItem key={key} value={key}>
+                    <span className="font-mono text-xs">{label}</span>
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
 
-              <span className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    paused || projectState === "inactive"
-                      ? "bg-zinc-500"
-                      : connected
-                        ? "bg-teal-400"
-                        : "bg-amber-400",
-                  )}
-                />
-                {projectState === "inactive"
-                  ? "Inactive"
-                  : paused
-                    ? "Paused"
-                    : connected
-                      ? "Live"
-                      : "Connecting..."}
-              </span>
-            </>
-          ) : deployment ? (
-            <span className="inline-flex items-center gap-1.5 text-xs">
-              {isDeploying ? (
-                <span className="text-zinc-300">Deploying…</span>
-              ) : deployment.status === "succeeded" ? (
-                <span className="inline-flex items-center gap-1 text-teal-300">
-                  <Check className="size-3.5" />
-                  Deployed
-                </span>
-              ) : deployment.status === "canceled" ? (
-                <span className="text-zinc-400">Canceled</span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-red-300">
-                  <X className="size-3.5" />
-                  Failed
-                </span>
+          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-zinc-400">
+            <span
+              className={cn(
+                "size-1.5 rounded-full",
+                paused || projectState === "inactive"
+                  ? "bg-zinc-500"
+                  : connected
+                    ? "bg-teal-400"
+                    : "bg-amber-400",
               )}
-            </span>
-          ) : null}
+            />
+            {projectState === "inactive"
+              ? "Inactive"
+              : paused
+                ? "Paused"
+                : connected
+                  ? "Live"
+                  : "Connecting..."}
+          </span>
         </div>
 
-        <div className="flex items-center gap-1">
-          {mode === "logs" ? (
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={projectState === "inactive"}
-                onClick={() => setPaused((p) => !p)}
-                className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                {paused ? (
-                  <>
-                    <Play className="size-3" />
-                    Resume
-                  </>
-                ) : (
-                  <>
-                    <Pause className="size-3" />
-                    Pause
-                  </>
-                )}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={lines.length === 0}
-                onClick={() => setLines([])}
-                className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                <Trash2 className="size-3" />
-                Clear
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={lines.length === 0}
-                onClick={() => void handleCopy(lines.join("\n"))}
-                className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                {copied ? (
-                  <>
-                    <Check className="size-3" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="size-3" />
-                    Copy
-                  </>
-                )}
-              </Button>
-            </>
-          ) : (
-            <>
-              {isDeploying && deployment ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onCancelDeploy(deployment.id)}
-                  className="h-7 px-2 text-xs text-red-300 hover:bg-red-500/15 hover:text-red-200"
-                >
-                  <Ban className="size-3" />
-                  Cancel
-                </Button>
-              ) : null}
-              {deployment?.status === "succeeded" ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onModeChange("logs")}
-                  className="h-7 px-2 text-xs text-teal-300 hover:bg-zinc-800 hover:text-teal-200"
-                >
-                  Container logs
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!deployLogs}
-                onClick={() => void handleCopy(deployLogs)}
-                className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
-              >
-                {copied ? (
-                  <>
-                    <Check className="size-3" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="size-3" />
-                    Copy
-                  </>
-                )}
-              </Button>
-            </>
-          )}
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={projectState === "inactive"}
+            onClick={() => setPaused((p) => !p)}
+            className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            {paused ? (
+              <>
+                <Play className="size-3" />
+                Resume
+              </>
+            ) : (
+              <>
+                <Pause className="size-3" />
+                Pause
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={lines.length === 0}
+            onClick={() => setLines([])}
+            className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            <Trash2 className="size-3" />
+            Clear
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={lines.length === 0}
+            onClick={() => void handleCopy()}
+            className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
+          >
+            {copied ? (
+              <>
+                <Check className="size-3" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="size-3" />
+                Copy
+              </>
+            )}
+          </Button>
         </div>
       </div>
 
-      {/* Deploy Steps Strip when in Deploy mode */}
-      {mode === "deploy" && deployment ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-zinc-800/80 bg-zinc-900/40 px-4 py-2">
-          {deployment.steps.map((step) => (
-            <span
-              key={step.step_order}
-              className={cn(
-                "inline-flex items-center gap-1 rounded px-2 py-0.5 font-mono text-[11px]",
-                step.status === "succeeded" && "bg-teal-500/15 text-teal-300",
-                step.status === "running" && "bg-zinc-800 text-zinc-100",
-                step.status === "failed" && "bg-red-500/20 text-red-300",
-                (step.status === "pending" ||
-                  step.status === "skipped" ||
-                  step.status === "canceled") &&
-                  "text-zinc-500",
-              )}
-            >
-              {step.status === "running" ? (
-                <LoaderCircle className="size-3 animate-spin" />
-              ) : step.status === "succeeded" ? (
-                <Check className="size-3" />
-              ) : step.status === "failed" ? (
-                <X className="size-3" />
-              ) : null}
-              {step.step_key}
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      {mode === "logs" && streamError ? (
+      {streamError ? (
         <div className="shrink-0 border-b border-destructive/40 bg-destructive/15 px-4 py-2 text-xs text-red-300">
           {streamError}
         </div>
       ) : null}
 
-      {mode === "logs" ? (
-        <pre
-          ref={logBoxRef}
-          onScroll={handleLogScroll}
-          className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6 text-zinc-200 whitespace-pre-wrap break-words"
-        >
-          {projectState === "inactive"
-            ? "Deploy this project to stream live container logs."
-            : lines.length === 0
-              ? "Waiting for log output..."
-              : lines.join("\n")}
-        </pre>
-      ) : (
-        <pre
-          ref={deployBoxRef}
-          className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6 text-zinc-200 whitespace-pre-wrap break-words"
-        >
-          {!deployment
-            ? "No deployment output yet. Click Deploy or Update to run."
-            : deployLogs ||
-              deployment.error_message ||
-              (isDeploying ? "Starting deployment..." : "No output recorded.")}
-        </pre>
-      )}
+      <pre
+        ref={logBoxRef}
+        onScroll={handleLogScroll}
+        className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6 text-zinc-200 whitespace-pre-wrap break-words"
+      >
+        {projectState === "inactive"
+          ? "Deploy this project to stream live container logs."
+          : lines.length === 0
+            ? "Waiting for log output..."
+            : lines.join("\n")}
+      </pre>
     </section>
   )
 }
