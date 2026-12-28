@@ -674,6 +674,10 @@ func deriveProjectState(targetType db.TargetType, current db.ProjectState, servi
 		case "running", "restarting", "pending", "starting":
 			return db.ProjectStateRunning
 		}
+		statusLower := strings.ToLower(strings.TrimSpace(svc.StatusText))
+		if strings.HasPrefix(statusLower, "restarting") || strings.HasPrefix(statusLower, "up ") {
+			return db.ProjectStateRunning
+		}
 	}
 	return db.ProjectStateStopped
 }
