@@ -19,7 +19,8 @@ import (
 )
 
 type stubExecutor struct {
-	failStep string
+	failStep         string
+	servicesOverride *[]provider.ServiceRuntime
 }
 
 func (e *stubExecutor) RunStep(_ context.Context, req provider.ReleaseRequest, stepKey string, onLog func(string)) error {
@@ -35,6 +36,9 @@ func (e *stubExecutor) RunAction(_ context.Context, _ provider.ActionRequest) er
 }
 
 func (e *stubExecutor) InspectServices(_ context.Context, req provider.ActionRequest) ([]provider.ServiceRuntime, error) {
+	if e.servicesOverride != nil {
+		return *e.servicesOverride, nil
+	}
 	return []provider.ServiceRuntime{
 		{
 			Name:          "app",
@@ -373,5 +377,153 @@ func TestCreateProjectWithoutTarget(t *testing.T) {
 	decodeJSON(t, rec, &projResp)
 	if projResp.Project.TargetID == nil || *projResp.Project.TargetID != k8sTarget.ID {
 		t.Fatalf("expected target_id=%d, got %v", k8sTarget.ID, projResp.Project.TargetID)
+	}
+}
+
+func TestRuntimeTargetResolutionAndStateReconciliation(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("reconcile-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	execStub := &stubExecutor{}
+	logStream := release.NewLiveLogStream()
+
+	srv := server.New(database, nil, "test-reconcile")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, hub)
+	projectSvc := project.NewService(database, secretKey, locker, hub, execStub, execStub)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, execStub, execStub, logStream)
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	now := time.Now().UTC()
+	localTarget := &db.Target{
+		Name:       "local-docker",
+		TargetType: db.TargetTypeDockerCompose,
+		Mode:       db.TargetModeLocal,
+		LastSeenAt: &now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	remoteTarget := &db.Target{
+		Name:       "remote-offline",
+		TargetType: db.TargetTypeDockerCompose,
+		Mode:       db.TargetModeAgent,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if _, err := database.NewInsert().Model(localTarget).Exec(ctx); err != nil {
+		t.Fatalf("insert local target: %v", err)
+	}
+	if _, err := database.NewInsert().Model(remoteTarget).Exec(ctx); err != nil {
+		t.Fatalf("insert remote target: %v", err)
+	}
+
+	// Create and deploy project on local-docker.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
+		"display_name":  "Wiki",
+		"target_type":   "docker_compose",
+		"target_id":     localTarget.ID,
+		"manifest_yaml": "services:\n  app:\n    image: nginx:latest\n",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /projects = %d %s", rec.Code, rec.Body.String())
+	}
+	var projResp struct {
+		Project project.ProjectView `json:"project"`
+	}
+	decodeJSON(t, rec, &projResp)
+	projectID := projResp.Project.Name
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/releases", map[string]string{}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /releases = %d %s", rec.Code, rec.Body.String())
+	}
+	var relResp struct {
+		Release release.ReleaseView `json:"release"`
+	}
+	decodeJSON(t, rec, &relResp)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rec = doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/releases/%d", relResp.Release.ID), nil, cookie, nil)
+		decodeJSON(t, rec, &relResp)
+		if relResp.Release.Status == db.ReleaseStatusSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if relResp.Release.Status != db.ReleaseStatusSucceeded {
+		t.Fatalf("release did not succeed: %+v", relResp.Release)
+	}
+
+	// Reassign configured target to offline remote agent without redeploying.
+	// InspectRuntime must still inspect the active release's local-docker target!
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projectID, map[string]any{
+		"target_id": remoteTarget.ID,
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH target = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runtime after target change = %d %s", rec.Code, rec.Body.String())
+	}
+	var snap project.RuntimeSnapshot
+	decodeJSON(t, rec, &snap)
+	if snap.TargetName != "local-docker" || snap.State != db.ProjectStateRunning || len(snap.Services) != 1 {
+		t.Fatalf("expected active release target local-docker running, got %+v", snap)
+	}
+
+	// Simulate external stop (all containers exited) -> state reconciles to stopped while keeping current_release_id.
+	exited := []provider.ServiceRuntime{{Name: "app", ContainerName: projectID + "-app-1", State: "exited"}}
+	execStub.servicesOverride = &exited
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runtime exited = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &snap)
+	if snap.State != db.ProjectStateStopped || snap.CurrentReleaseID == nil {
+		t.Fatalf("expected reconciled stopped state with release preserved, got %+v", snap)
+	}
+
+	// Simulate external container removal (0 containers) -> state reconciles to inactive and clears current_release_id.
+	empty := []provider.ServiceRuntime{}
+	execStub.servicesOverride = &empty
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID+"/runtime", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /runtime empty = %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &snap)
+	if snap.State != db.ProjectStateInactive || snap.CurrentReleaseID != nil {
+		t.Fatalf("expected reconciled inactive state with nil release, got %+v", snap)
+	}
+
+	// Persisted project row matches reconciled inactive state.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projectID, nil, cookie, nil)
+	decodeJSON(t, rec, &projResp)
+	if projResp.Project.State != db.ProjectStateInactive || projResp.Project.CurrentReleaseID != nil {
+		t.Fatalf("expected persisted inactive project, got %+v", projResp.Project)
 	}
 }

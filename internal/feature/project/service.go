@@ -3,6 +3,7 @@ package project
 import (
 	"context"
 	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,13 @@ type ProjectView struct {
 	CurrentReleaseID *int64            `json:"current_release_id"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
+}
+
+type RuntimeSnapshot struct {
+	Services         []provider.ServiceRuntime `json:"services"`
+	State            db.ProjectState           `json:"state"`
+	TargetName       string                    `json:"target_name,omitempty"`
+	CurrentReleaseID *int64                    `json:"current_release_id"`
 }
 
 type CreateInput struct {
@@ -371,17 +379,17 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 	}
 	defer unlock()
 
-	if row.TargetID == nil {
-		return ProjectView{}, errs.Conflict("project has no delivery target assigned")
-	}
-	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
+	targetRow, namespace, err := s.resolveRuntimeTarget(ctx, row)
 	if err != nil {
 		return ProjectView{}, err
+	}
+	if targetRow == nil {
+		return ProjectView{}, errs.Conflict("project has no delivery target assigned")
 	}
 	req := provider.ActionRequest{
 		ProjectName:  row.Name,
 		TargetType:   row.TargetType,
-		K8sNamespace: row.K8sNamespace,
+		K8sNamespace: namespace,
 		Action:       action,
 	}
 
@@ -460,75 +468,87 @@ func (s *Service) Delete(ctx context.Context, name string) error {
 	return err
 }
 
-func (s *Service) InspectRuntime(ctx context.Context, name string) ([]provider.ServiceRuntime, error) {
+func (s *Service) InspectRuntime(ctx context.Context, name string) (RuntimeSnapshot, error) {
 	row, err := s.findActiveByName(ctx, name)
 	if err != nil {
-		return nil, err
+		return RuntimeSnapshot{}, err
 	}
-	if row.TargetID == nil {
-		return []provider.ServiceRuntime{}, nil
-	}
-	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
+	targetRow, namespace, err := s.resolveRuntimeTarget(ctx, row)
 	if err != nil {
-		return nil, err
+		return RuntimeSnapshot{}, err
+	}
+	if targetRow == nil {
+		return RuntimeSnapshot{
+			Services:         []provider.ServiceRuntime{},
+			State:            row.State,
+			CurrentReleaseID: row.CurrentReleaseID,
+		}, nil
 	}
 	req := provider.ActionRequest{
 		ProjectName:  row.Name,
 		TargetType:   row.TargetType,
-		K8sNamespace: row.K8sNamespace,
+		K8sNamespace: namespace,
 	}
 
+	var services []provider.ServiceRuntime
 	if targetRow.Mode == db.TargetModeLocal {
 		execImpl := s.executorFor(row.TargetType)
 		if execImpl == nil {
-			return []provider.ServiceRuntime{}, nil
+			return RuntimeSnapshot{
+				Services:         []provider.ServiceRuntime{},
+				State:            row.State,
+				TargetName:       targetRow.Name,
+				CurrentReleaseID: row.CurrentReleaseID,
+			}, nil
 		}
-		services, err := execImpl.InspectServices(ctx, req)
+		services, err = execImpl.InspectServices(ctx, req)
 		if err != nil {
-			return nil, fmt.Errorf("inspect runtime: %w", err)
+			return RuntimeSnapshot{}, fmt.Errorf("inspect runtime: %w", err)
 		}
-		if services == nil {
-			return []provider.ServiceRuntime{}, nil
+	} else {
+		doneCh := make(chan provider.AgentEvent, 1)
+		cmd := provider.AgentCommand{
+			ID:      fmt.Sprintf("inspect-%d-%d", row.ID, time.Now().UnixNano()),
+			Kind:    "inspect",
+			Payload: req,
 		}
-		return services, nil
+		if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
+			if ev.Done {
+				select {
+				case doneCh <- ev:
+				default:
+				}
+			}
+		}); err != nil {
+			return RuntimeSnapshot{}, err
+		}
+		select {
+		case ev := <-doneCh:
+			if ev.Error != "" {
+				return RuntimeSnapshot{}, errs.BadRequest(ev.Error)
+			}
+			if len(ev.Data) > 0 {
+				if err := json.Unmarshal(ev.Data, &services); err != nil {
+					return RuntimeSnapshot{}, fmt.Errorf("decode remote services: %w", err)
+				}
+			}
+		case <-ctx.Done():
+			return RuntimeSnapshot{}, ctx.Err()
+		case <-time.After(15 * time.Second):
+			return RuntimeSnapshot{}, errs.Conflict("timed out waiting for remote agent inspection")
+		}
 	}
 
-	doneCh := make(chan provider.AgentEvent, 1)
-	cmd := provider.AgentCommand{
-		ID:      fmt.Sprintf("inspect-%d-%d", row.ID, time.Now().UnixNano()),
-		Kind:    "inspect",
-		Payload: req,
+	if services == nil {
+		services = []provider.ServiceRuntime{}
 	}
-	if err := s.hub.Enqueue(targetRow.ID, cmd, func(ev provider.AgentEvent) {
-		if ev.Done {
-			select {
-			case doneCh <- ev:
-			default:
-			}
-		}
-	}); err != nil {
-		return nil, err
-	}
-	select {
-	case ev := <-doneCh:
-		if ev.Error != "" {
-			return nil, errs.BadRequest(ev.Error)
-		}
-		var services []provider.ServiceRuntime
-		if len(ev.Data) > 0 {
-			if err := json.Unmarshal(ev.Data, &services); err != nil {
-				return nil, fmt.Errorf("decode remote services: %w", err)
-			}
-		}
-		if services == nil {
-			services = []provider.ServiceRuntime{}
-		}
-		return services, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-time.After(15 * time.Second):
-		return nil, errs.Conflict("timed out waiting for remote agent inspection")
-	}
+	state, currentReleaseID := s.reconcileProjectState(ctx, row, services)
+	return RuntimeSnapshot{
+		Services:         services,
+		State:            state,
+		TargetName:       targetRow.Name,
+		CurrentReleaseID: currentReleaseID,
+	}, nil
 }
 
 func (s *Service) StreamLogs(
@@ -543,12 +563,12 @@ func (s *Service) StreamLogs(
 	if err != nil {
 		return err
 	}
-	if row.TargetID == nil {
-		return errs.Conflict("project has no delivery target assigned")
-	}
-	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
+	targetRow, namespace, err := s.resolveRuntimeTarget(ctx, row)
 	if err != nil {
 		return err
+	}
+	if targetRow == nil {
+		return errs.Conflict("project has no delivery target assigned")
 	}
 	secrets, err := crypto.DecryptSecrets(s.secretKey, row.SecretsEncrypted)
 	if err != nil {
@@ -563,7 +583,7 @@ func (s *Service) StreamLogs(
 	req := provider.LogRequest{
 		ProjectName:  row.Name,
 		TargetType:   row.TargetType,
-		K8sNamespace: row.K8sNamespace,
+		K8sNamespace: namespace,
 		Service:      strings.TrimSpace(serviceName),
 		Tail:         tail,
 		Secrets:      secrets,
@@ -608,6 +628,96 @@ func (s *Service) StreamLogs(
 		s.hub.CancelCommand(cmdID)
 		return nil
 	}
+}
+
+// resolveRuntimeTarget prefers the active release's deployed target/namespace over newly edited config.
+func (s *Service) resolveRuntimeTarget(ctx context.Context, row *db.Project) (*db.Target, string, error) {
+	namespace := row.K8sNamespace
+	if row.CurrentReleaseID != nil && *row.CurrentReleaseID > 0 {
+		rel := new(db.Release)
+		err := s.db.NewSelect().
+			Model(rel).
+			Column("target_id", "snapshot_k8s_namespace").
+			Where("id = ?", *row.CurrentReleaseID).
+			Scan(ctx)
+		if err == nil && rel.TargetID > 0 {
+			if activeTarget, tErr := s.findActiveTarget(ctx, rel.TargetID); tErr == nil {
+				if row.TargetType == db.TargetTypeKubernetes && rel.SnapshotK8sNamespace != "" {
+					namespace = rel.SnapshotK8sNamespace
+				}
+				return activeTarget, namespace, nil
+			}
+		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, "", fmt.Errorf("load active release target: %w", err)
+		}
+	}
+	if row.TargetID == nil {
+		return nil, namespace, nil
+	}
+	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
+	if err != nil {
+		return nil, "", err
+	}
+	return targetRow, namespace, nil
+}
+
+func deriveProjectState(targetType db.TargetType, current db.ProjectState, services []provider.ServiceRuntime) db.ProjectState {
+	if len(services) == 0 {
+		// Kubernetes Stop scales workloads to 0 replicas, leaving 0 pods while Deployments still exist.
+		if targetType == db.TargetTypeKubernetes && current == db.ProjectStateStopped {
+			return db.ProjectStateStopped
+		}
+		return db.ProjectStateInactive
+	}
+	for _, svc := range services {
+		switch strings.ToLower(strings.TrimSpace(svc.State)) {
+		case "running", "restarting", "pending", "starting":
+			return db.ProjectStateRunning
+		}
+	}
+	return db.ProjectStateStopped
+}
+
+// reconcileProjectState aligns stored project state with observed containers when no deploy/action is active.
+func (s *Service) reconcileProjectState(
+	ctx context.Context,
+	row *db.Project,
+	services []provider.ServiceRuntime,
+) (db.ProjectState, *int64) {
+	derived := deriveProjectState(row.TargetType, row.State, services)
+	nextReleaseID := row.CurrentReleaseID
+	if derived == db.ProjectStateInactive {
+		nextReleaseID = nil
+	}
+	if derived == row.State && nextReleaseID == row.CurrentReleaseID {
+		return row.State, row.CurrentReleaseID
+	}
+
+	unlock, ok := s.locker.TryLock(row.ID)
+	if !ok {
+		return row.State, row.CurrentReleaseID
+	}
+	defer unlock()
+
+	now := time.Now().UTC()
+	q := s.db.NewUpdate().
+		Model((*db.Project)(nil)).
+		Set("state = ?, updated_at = ?", derived, now)
+	if derived == db.ProjectStateInactive {
+		q = q.Set("current_release_id = NULL")
+	}
+	// CAS on updated_at ensures a concurrent deploy/action that completed while inspecting always wins.
+	res, err := q.Where("id = ? AND updated_at = ? AND deleted_at IS NULL", row.ID, row.UpdatedAt).Exec(ctx)
+	if err != nil {
+		return row.State, row.CurrentReleaseID
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if latest, lErr := s.findActiveByName(ctx, row.Name); lErr == nil {
+			return latest.State, latest.CurrentReleaseID
+		}
+		return row.State, row.CurrentReleaseID
+	}
+	return derived, nextReleaseID
 }
 
 func (s *Service) executorFor(t db.TargetType) provider.Executor {
