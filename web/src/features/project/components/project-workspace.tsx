@@ -19,7 +19,6 @@ import {
   Square,
   Trash2,
 } from "lucide-react"
-import { cn } from "cn"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Dialog,
@@ -131,8 +130,16 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const [selectedService, setSelectedService] = useState<string>(ALL_SERVICES)
   const [terminalMode, setTerminalMode] = useState<TerminalMode>("logs")
   const [watchedDeployId, setWatchedDeployId] = useState<number | null>(null)
+  const [lastAutoSwitchedDeployId, setLastAutoSwitchedDeployId] = useState<
+    number | null
+  >(null)
 
-  const runtime = useProjectRuntime(project.name, project.state)
+  const {
+    services: runtimeServices,
+    loading: runtimeLoading,
+    error: runtimeError,
+    refresh: refreshRuntime,
+  } = useProjectRuntime(project.name, project.state)
 
   const selectedTarget = compatibleTargets.find((t) => t.id === targetId)
 
@@ -142,6 +149,14 @@ export function ProjectWorkspace({ project }: { project: Project }) {
       null,
     [history],
   )
+
+  if (
+    runningDeployment !== null &&
+    runningDeployment.id !== lastAutoSwitchedDeployId
+  ) {
+    setLastAutoSwitchedDeployId(runningDeployment.id)
+    setTerminalMode("deploy")
+  }
 
   const latestDeployment = useMemo(() => {
     if (runningDeployment) return runningDeployment
@@ -155,9 +170,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
   const latestStatus = latestDeployment?.status
   useEffect(() => {
     if (latestStatus === "succeeded") {
-      void runtime.refresh()
+      void refreshRuntime()
     }
-  }, [latestStatus, runtime.refresh])
+  }, [latestStatus, refreshRuntime])
 
   const secretsDiff = useMemo(() => {
     if (project.target_type !== "kubernetes") {
@@ -316,7 +331,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         setDownConfirmOpen(false)
         setNotice("Removed containers and networks. Project is now inactive.")
       }
-      void runtime.refresh()
+      void refreshRuntime()
     } catch (err) {
       setDownConfirmOpen(false)
       setActionError(
@@ -414,10 +429,11 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               ) : (
                 <TargetSelect
                   id="workspace-target"
+                  size="sm"
                   targets={compatibleTargets}
                   value={targetId}
                   onChange={setTargetId}
-                  className="h-7 min-w-[130px] text-xs"
+                  className="min-w-[130px] text-xs"
                 />
               )}
 
@@ -669,9 +685,9 @@ export function ProjectWorkspace({ project }: { project: Project }) {
 
       {/* Top Running Services & Ports Strip */}
       <ServiceStatusStrip
-        services={runtime.services}
-        loading={runtime.loading}
-        error={runtime.error}
+        services={runtimeServices}
+        loading={runtimeLoading}
+        error={runtimeError}
         targetType={project.target_type}
         projectState={project.state}
         selectedService={selectedService}
@@ -683,7 +699,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
           )
           setTerminalMode("logs")
         }}
-        onRefresh={() => void runtime.refresh()}
+        onRefresh={() => void refreshRuntime()}
       />
 
       {/* Single-Screen Split Workspace: Left (YAML + .env) | Right (Unified Terminal) */}
@@ -762,7 +778,7 @@ export function ProjectWorkspace({ project }: { project: Project }) {
             projectName={project.name}
             projectState={project.state}
             targetType={project.target_type}
-            services={runtime.services}
+            services={runtimeServices}
             selectedService={selectedService}
             onSelectedServiceChange={setSelectedService}
             mode={terminalMode}
