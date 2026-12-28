@@ -105,12 +105,22 @@ spec:
 	}
 
 	dep := byKindName["deployment/web"]
-	podLabels := getMap(getMap(getMap(getMap(dep, "spec"), "template"), "metadata"), "labels")
+	podMeta := getMap(getMap(getMap(dep, "spec"), "template"), "metadata")
+	podLabels := getMap(podMeta, "labels")
 	if stringField(podLabels, k8sLabelProject) != "demo-app" || stringField(podLabels, "app") != "web" {
 		t.Fatalf("deployment pod template labels = %+v", podLabels)
 	}
 	if _, hasSeq := podLabels[k8sLabelReleaseSeq]; hasSeq {
 		t.Fatalf("release-seq should not be injected onto pod template labels")
+	}
+	podAnns := getMap(podMeta, "annotations")
+	hash1 := stringField(podAnns, k8sAnnotationCfgHash)
+	if len(hash1) != 32 {
+		t.Fatalf("expected 32-char config-hash annotation, got %q", hash1)
+	}
+	hashChanged := computeK8sConfigHash(map[string]string{"APP_ENV": "staging"}, map[string]string{"DB_PASS": "s3cr3t"})
+	if hashChanged == hash1 {
+		t.Fatalf("expected config-hash to change when env vars change")
 	}
 	pullSecrets, _ := getMap(getMap(getMap(dep, "spec"), "template"), "spec")["imagePullSecrets"].([]any)
 	if len(pullSecrets) != 1 || stringField(pullSecrets[0].(map[string]any), "name") != K8sRegistrySecretName {
@@ -118,7 +128,11 @@ spec:
 	}
 
 	cj := byKindName["cronjob/cleanup"]
-	cjPodLabels := getMap(getMap(getMap(getMap(getMap(getMap(cj, "spec"), "jobTemplate"), "spec"), "template"), "metadata"), "labels")
+	cjSpec := getMap(cj, "spec")
+	if suspend, ok := cjSpec["suspend"].(bool); !ok || suspend {
+		t.Fatalf("expected cronjob spec.suspend=false by default, got %#v", cjSpec["suspend"])
+	}
+	cjPodLabels := getMap(getMap(getMap(getMap(getMap(cjSpec, "jobTemplate"), "spec"), "template"), "metadata"), "labels")
 	if stringField(cjPodLabels, k8sLabelProject) != "demo-app" {
 		t.Fatalf("cronjob pod template labels = %+v", cjPodLabels)
 	}

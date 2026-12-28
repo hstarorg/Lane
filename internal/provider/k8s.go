@@ -3,6 +3,8 @@ package provider
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ const (
 	k8sLabelProject       = "lane.io/project"
 	k8sLabelReleaseSeq    = "lane.io/release-seq"
 	k8sLabelManagedBy     = "lane.io/managed-by"
+	k8sAnnotationCfgHash  = "lane.io/config-hash"
 )
 
 var clusterScopedK8sKinds = map[string]struct{}{
@@ -102,11 +105,31 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 			return err
 		}
 		logLine(fmt.Sprintf("[preflight] parsed %d namespaced resource(s) for namespace %s", bundle.ResourceCount, ns))
-		return e.runKubectl(ctx, "", redact, logLine, "get", "namespace", ns)
+		out, err := newChildCommand(ctx, "kubectl", "get", "namespace", ns).CombinedOutput()
+		if err != nil {
+			if isK8sNotFound(string(out)) {
+				logLine("[preflight] namespace " + ns + " does not exist yet; will be created automatically")
+				return nil
+			}
+			msg := RedactSecrets(strings.TrimSpace(string(out)), redact)
+			if msg != "" {
+				logLine(msg)
+			}
+			return fmt.Errorf("check namespace %s: %w", ns, err)
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			if line != "" {
+				logLine(line)
+			}
+		}
+		return nil
 
 	case "prepare":
 		bundle, err := prepareK8sManifests(req)
 		if err != nil {
+			return err
+		}
+		if err := e.ensureNamespace(ctx, ns, redact, logLine); err != nil {
 			return err
 		}
 		logLine(fmt.Sprintf(
@@ -131,6 +154,9 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 	case "apply":
 		bundle, err := prepareK8sManifests(req)
 		if err != nil {
+			return err
+		}
+		if err := e.ensureNamespace(ctx, ns, redact, logLine); err != nil {
 			return err
 		}
 		if len(req.Registries) > 0 {
@@ -427,6 +453,32 @@ func (e *K8sExecutor) runKubectl(ctx context.Context, stdin string, secrets map[
 	return runStreamingCmd(ctx, "", nil, stdin, secrets, onLog, "kubectl", args...)
 }
 
+func (e *K8sExecutor) ensureNamespace(ctx context.Context, ns string, redact map[string]string, logLine func(string)) error {
+	out, err := newChildCommand(ctx, "kubectl", "get", "namespace", ns).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if !isK8sNotFound(string(out)) {
+		return fmt.Errorf("check namespace %s: %s (%w)", ns, RedactSecrets(strings.TrimSpace(string(out)), redact), err)
+	}
+	logLine("[k8s] creating namespace " + ns + "...")
+	createOut, createErr := newChildCommand(ctx, "kubectl", "create", "namespace", ns).CombinedOutput()
+	if createErr != nil && !isK8sAlreadyExists(string(createOut)) {
+		return fmt.Errorf("create namespace %s: %s (%w)", ns, RedactSecrets(strings.TrimSpace(string(createOut)), redact), createErr)
+	}
+	return nil
+}
+
+func isK8sNotFound(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "notfound") || strings.Contains(lower, "not found")
+}
+
+func isK8sAlreadyExists(out string) bool {
+	lower := strings.ToLower(out)
+	return strings.Contains(lower, "alreadyexists") || strings.Contains(lower, "already exists")
+}
+
 func normalizeK8sNamespace(ns string) string {
 	ns = strings.TrimSpace(ns)
 	if ns == "" {
@@ -441,6 +493,7 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 	ns := normalizeK8sNamespace(req.K8sNamespace)
 	rendered := RenderTemplateVars(req.ManifestYAML, mergedVars(req))
 	seqStr := strconv.FormatInt(req.Seq, 10)
+	configHash := computeK8sConfigHash(req.EnvVars, req.Secrets)
 
 	dec := yaml.NewDecoder(strings.NewReader(rendered))
 	var docs []map[string]any
@@ -491,7 +544,7 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 
 		userDefined[kindLower+"/"+name] = struct{}{}
 
-		if podSpec := podSpecForResource(doc, kindLower, req.ProjectName); podSpec != nil {
+		if podSpec := podSpecForResource(doc, kindLower, req.ProjectName, configHash); podSpec != nil {
 			collectImages(podSpec, imageSet)
 			if len(req.Registries) > 0 {
 				ensureImagePullSecret(podSpec, K8sRegistrySecretName)
@@ -591,8 +644,9 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 	}, nil
 }
 
-// podSpecForResource ensures lane.io/project is injected on PodTemplate metadata and returns the pod spec map.
-func podSpecForResource(doc map[string]any, kindLower, projectName string) map[string]any {
+// podSpecForResource ensures lane.io/project and lane.io/config-hash are injected on PodTemplate metadata,
+// ensures CronJobs resume (suspend=false) unless explicitly suspended, and returns the pod spec map.
+func podSpecForResource(doc map[string]any, kindLower, projectName, configHash string) map[string]any {
 	switch kindLower {
 	case "deployment", "statefulset", "daemonset", "replicaset", "replicationcontroller", "job":
 		spec := getMap(doc, "spec")
@@ -603,12 +657,20 @@ func podSpecForResource(doc map[string]any, kindLower, projectName string) map[s
 		tMeta := ensureMap(tmpl, "metadata")
 		tLabels := ensureMap(tMeta, "labels")
 		tLabels[k8sLabelProject] = projectName
+		if configHash != "" {
+			tAnns := ensureMap(tMeta, "annotations")
+			tAnns[k8sAnnotationCfgHash] = configHash
+		}
 		return getMap(tmpl, "spec")
 
 	case "cronjob":
 		spec := getMap(doc, "spec")
 		if spec == nil {
 			return nil
+		}
+		// Explicitly reset suspend=false when omitted so redeploying a stopped CronJob resumes it under SSA.
+		if _, hasSuspend := spec["suspend"]; !hasSuspend {
+			spec["suspend"] = false
 		}
 		jt := getMap(spec, "jobTemplate")
 		if jt == nil {
@@ -622,6 +684,10 @@ func podSpecForResource(doc map[string]any, kindLower, projectName string) map[s
 		tMeta := ensureMap(tmpl, "metadata")
 		tLabels := ensureMap(tMeta, "labels")
 		tLabels[k8sLabelProject] = projectName
+		if configHash != "" {
+			tAnns := ensureMap(tMeta, "annotations")
+			tAnns[k8sAnnotationCfgHash] = configHash
+		}
 		return getMap(tmpl, "spec")
 
 	case "pod":
@@ -629,6 +695,28 @@ func podSpecForResource(doc map[string]any, kindLower, projectName string) map[s
 	default:
 		return nil
 	}
+}
+
+func computeK8sConfigHash(envVars, secrets map[string]string) string {
+	if len(envVars) == 0 && len(secrets) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	writeMap := func(prefix string, m map[string]string) {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := m[k]
+			_, _ = fmt.Fprintf(h, "%s:%d:%s=%d:%s\n", prefix, len(k), k, len(v), v)
+		}
+	}
+	writeMap("env", envVars)
+	writeMap("sec", secrets)
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:16])
 }
 
 func collectImages(podSpec map[string]any, dst map[string]struct{}) {
