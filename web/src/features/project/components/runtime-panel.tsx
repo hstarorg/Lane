@@ -233,12 +233,21 @@ const LogLine = memo(function LogLine({ line }: { line: string }) {
 })
 
 function serviceDotClass(svc: ServiceRuntime): string {
-  if (svc.health === "unhealthy") return "bg-destructive"
+  const status = (svc.status_text || "").toLowerCase()
+  if (
+    svc.health === "unhealthy" ||
+    svc.state === "restarting" ||
+    svc.state === "dead" ||
+    svc.state === "failed" ||
+    status.startsWith("restarting")
+  ) {
+    return "bg-destructive"
+  }
   if (svc.state === "running") {
     if (svc.health === "starting") return "bg-amber-500"
     return "bg-teal-600 dark:bg-teal-400"
   }
-  if (svc.state === "restarting" || svc.state === "pending") {
+  if (svc.state === "pending" || svc.state === "starting") {
     return "bg-amber-500"
   }
   return "bg-muted-foreground/50"

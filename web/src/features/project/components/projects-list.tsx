@@ -48,6 +48,14 @@ export function ProjectsListView({ onCreateClick }: ProjectsListViewProps) {
     }
 
     for (const p of projects) {
+      if (p.state === "unhealthy") {
+        items.push({
+          id: `unhealthy-${p.id}`,
+          kind: "warn",
+          text: `${p.display_name || p.name} has unhealthy or restarting containers`,
+          to: `/projects/${p.name}`,
+        })
+      }
       const active = getCurrentRelease(p)
       if (hasUnappliedChanges(p, active)) {
         items.push({

@@ -2,6 +2,28 @@ export type TargetType = "docker_compose" | "kubernetes"
 export type TargetMode = "local" | "agent"
 export type TargetStatus = "online" | "waiting" | "offline"
 
+export function targetStatusDotClass(status: TargetStatus): string {
+  switch (status) {
+    case "online":
+      return "bg-teal-600 dark:bg-teal-400"
+    case "waiting":
+      return "bg-muted-foreground/50"
+    case "offline":
+      return "bg-destructive"
+  }
+}
+
+export function targetStatusLabel(status: TargetStatus): string {
+  switch (status) {
+    case "online":
+      return "Online"
+    case "waiting":
+      return "Waiting for first agent connection"
+    case "offline":
+      return "Offline"
+  }
+}
+
 export interface TargetAgentInfo {
   hostname: string
   os: string
@@ -30,7 +52,7 @@ export interface TargetProjectRef {
   id: number
   name: string
   display_name: string
-  state: "inactive" | "running" | "stopped"
+  state: "inactive" | "running" | "unhealthy" | "stopped"
   target_id: number | null
   k8s_namespace: string
 }

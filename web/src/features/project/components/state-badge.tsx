@@ -18,6 +18,11 @@ const PROJECT_STATE_META: Record<
       "border-teal-600/20 bg-teal-600/10 text-teal-700 dark:border-teal-400/25 dark:bg-teal-400/10 dark:text-teal-300",
     dotClass: "bg-teal-600 dark:bg-teal-400",
   },
+  unhealthy: {
+    label: "Unhealthy",
+    badgeClass: "border-destructive/30 bg-destructive/10 text-destructive",
+    dotClass: "bg-destructive",
+  },
   stopped: {
     label: "Stopped",
     badgeClass:

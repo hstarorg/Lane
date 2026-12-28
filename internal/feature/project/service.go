@@ -369,8 +369,8 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 			return ProjectView{}, errs.Conflict("project must be stopped to start")
 		}
 	case provider.ActionRestart, provider.ActionStop:
-		if row.State != db.ProjectStateRunning {
-			return ProjectView{}, errs.Conflict("project must be running to " + string(action))
+		if row.State != db.ProjectStateRunning && row.State != db.ProjectStateUnhealthy {
+			return ProjectView{}, errs.Conflict("project must be running or unhealthy to " + string(action))
 		}
 	case provider.ActionDown:
 		if row.State == db.ProjectStateInactive {
@@ -699,17 +699,28 @@ func deriveProjectState(targetType db.TargetType, current db.ProjectState, servi
 		}
 		return db.ProjectStateInactive
 	}
+	runningCount := 0
 	for _, svc := range services {
-		switch strings.ToLower(strings.TrimSpace(svc.State)) {
-		case "running", "restarting", "pending", "starting":
-			return db.ProjectStateRunning
+		state := strings.ToLower(strings.TrimSpace(svc.State))
+		health := strings.ToLower(strings.TrimSpace(svc.Health))
+		status := strings.ToLower(strings.TrimSpace(svc.StatusText))
+
+		if state == "restarting" || state == "dead" || state == "failed" ||
+			health == "unhealthy" ||
+			strings.HasPrefix(status, "restarting") {
+			return db.ProjectStateUnhealthy
 		}
-		statusLower := strings.ToLower(strings.TrimSpace(svc.StatusText))
-		if strings.HasPrefix(statusLower, "restarting") || strings.HasPrefix(statusLower, "up ") {
-			return db.ProjectStateRunning
+		if state == "running" || state == "pending" || state == "starting" || strings.HasPrefix(status, "up ") {
+			runningCount++
 		}
 	}
-	return db.ProjectStateStopped
+	if runningCount == 0 {
+		return db.ProjectStateStopped
+	}
+	if runningCount < len(services) {
+		return db.ProjectStateUnhealthy
+	}
+	return db.ProjectStateRunning
 }
 
 // reconcileProjectState aligns stored project state with observed containers when no deploy/action is active.

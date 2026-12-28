@@ -7,6 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { targetStatusDotClass } from "@/features/target/types"
 import type { TargetSummary } from "../types"
 
 interface TargetSelectProps {
@@ -47,11 +48,7 @@ export function TargetSelect({
                 aria-hidden="true"
                 className={cn(
                   "size-1.5 shrink-0 rounded-full",
-                  selected.status === "online"
-                    ? "bg-teal-600 dark:bg-teal-400"
-                    : selected.status === "waiting"
-                      ? "bg-sky-500"
-                      : "bg-destructive",
+                  targetStatusDotClass(selected.status),
                 )}
               />
               <span className="truncate">{selected.name}</span>
@@ -74,11 +71,7 @@ export function TargetSelect({
                   aria-hidden="true"
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
-                    target.status === "online"
-                      ? "bg-teal-600 dark:bg-teal-400"
-                      : target.status === "waiting"
-                        ? "bg-sky-500"
-                        : "bg-destructive",
+                    targetStatusDotClass(target.status),
                   )}
                 />
                 <span className="font-mono text-sm">{target.name}</span>
