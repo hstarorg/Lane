@@ -1,4 +1,29 @@
-import { useRef, type KeyboardEvent } from "react"
+import { useEffect, useRef } from "react"
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+} from "@codemirror/commands"
+import { yaml } from "@codemirror/lang-yaml"
+import {
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  HighlightStyle,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language"
+import { EditorState } from "@codemirror/state"
+import {
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  placeholder as cmPlaceholder,
+} from "@codemirror/view"
+import { tags } from "@lezer/highlight"
 import { Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { starterManifest } from "../templates"
@@ -12,6 +37,74 @@ interface ManifestEditorProps {
   dirty: boolean
 }
 
+const yamlHighlightStyle = HighlightStyle.define([
+  { tag: [tags.propertyName, tags.definition(tags.propertyName)], color: "var(--syntax-key)" },
+  { tag: [tags.string, tags.special(tags.string)], color: "var(--syntax-string)" },
+  { tag: [tags.number, tags.bool, tags.null], color: "var(--syntax-number)" },
+  { tag: [tags.keyword, tags.atom, tags.meta], color: "var(--syntax-keyword)" },
+  { tag: tags.comment, color: "var(--syntax-comment)", fontStyle: "italic" },
+])
+
+const laneEditorTheme = EditorView.theme({
+  "&": {
+    height: "100%",
+    fontSize: "13px",
+    backgroundColor: "transparent",
+    color: "var(--foreground)",
+  },
+  ".cm-scroller": {
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    lineHeight: "1.6",
+    overflow: "auto",
+  },
+  ".cm-content": {
+    padding: "12px 0",
+    caretColor: "var(--foreground)",
+  },
+  ".cm-line": {
+    padding: "0 14px",
+  },
+  ".cm-gutters": {
+    backgroundColor: "transparent",
+    color: "var(--muted-foreground)",
+    borderRight: "1px solid var(--border)",
+    paddingLeft: "4px",
+    paddingRight: "4px",
+    userSelect: "none",
+  },
+  ".cm-lineNumbers .cm-gutterElement": {
+    minWidth: "2.25rem",
+    opacity: "0.55",
+    fontSize: "12px",
+  },
+  ".cm-foldGutter .cm-gutterElement": {
+    opacity: "0.55",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "color-mix(in oklab, var(--muted) 55%, transparent)",
+  },
+  ".cm-activeLineGutter": {
+    backgroundColor: "color-mix(in oklab, var(--muted) 55%, transparent)",
+    color: "var(--foreground)",
+  },
+  "&.cm-focused": {
+    outline: "none",
+  },
+  "&.cm-focused .cm-cursor": {
+    borderLeftColor: "var(--foreground)",
+  },
+  ".cm-selectionBackground, ::selection": {
+    backgroundColor: "color-mix(in oklab, var(--foreground) 15%, transparent)",
+  },
+  "&.cm-focused .cm-selectionBackground": {
+    backgroundColor: "color-mix(in oklab, var(--foreground) 18%, transparent)",
+  },
+  ".cm-placeholder": {
+    color: "var(--muted-foreground)",
+    opacity: "0.55",
+  },
+})
+
 export function ManifestEditor({
   projectName,
   targetType,
@@ -19,37 +112,88 @@ export function ManifestEditor({
   onChange,
   dirty,
 }: ManifestEditorProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const lines = value.split("\n")
-  const lineCount = Math.max(lines.length, 28)
-  const fileName = manifestFileName(targetType)
+  const hostRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef<EditorView | null>(null)
+  const onChangeRef = useRef(onChange)
+  const initialValueRef = useRef(value)
 
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== "Tab") return
-    e.preventDefault()
-    const el = e.currentTarget
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    const next = `${value.slice(0, start)}  ${value.slice(end)}`
-    onChange(next)
-    requestAnimationFrame(() => {
-      el.selectionStart = start + 2
-      el.selectionEnd = start + 2
+  useEffect(() => {
+    onChangeRef.current = onChange
+    initialValueRef.current = value
+  }, [onChange, value])
+
+  const lineCount = value ? value.split("\n").length : 0
+  const fileName = manifestFileName(targetType)
+  const placeholderText =
+    targetType === "docker_compose"
+      ? "# Define your Docker Compose services here..."
+      : "# Define your Kubernetes manifests here (separate with ---)..."
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+
+    const state = EditorState.create({
+      doc: initialValueRef.current,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLineGutter(),
+        highlightActiveLine(),
+        history(),
+        foldGutter(),
+        bracketMatching(),
+        indentUnit.of("  "),
+        yaml(),
+        syntaxHighlighting(yamlHighlightStyle),
+        laneEditorTheme,
+        cmPlaceholder(placeholderText),
+        EditorView.contentAttributes.of({ "aria-label": fileName }),
+        keymap.of([
+          ...defaultKeymap,
+          ...historyKeymap,
+          ...foldKeymap,
+          indentWithTab,
+        ]),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) return
+          onChangeRef.current(update.state.doc.toString())
+        }),
+      ],
     })
-  }
+
+    const view = new EditorView({ state, parent: host })
+    viewRef.current = view
+    return () => {
+      view.destroy()
+      viewRef.current = null
+    }
+  }, [fileName, placeholderText])
+
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    const current = view.state.doc.toString()
+    if (current === value) return
+    view.dispatch({
+      changes: { from: 0, to: current.length, insert: value },
+    })
+  }, [value])
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-muted/25 dark:bg-zinc-950/60">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 py-2">
+    <div className="flex h-full min-h-0 flex-col bg-muted/20 dark:bg-zinc-950/60">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5">
         <div className="flex items-center gap-2">
-          <span className="font-mono text-sm font-medium text-foreground">
+          <span className="font-mono text-xs font-medium text-foreground">
             {fileName}
           </span>
           <span className="text-xs text-muted-foreground">
-            {lines.length} lines
+            {lineCount} lines
           </span>
           {dirty ? (
-            <span className="size-1.5 rounded-full bg-amber-500" title="Unsaved" />
+            <span
+              className="size-1.5 rounded-full bg-amber-500"
+              title="Unsaved"
+            />
           ) : null}
         </div>
 
@@ -58,41 +202,14 @@ export function ManifestEditor({
           variant="ghost"
           size="sm"
           onClick={() => onChange(starterManifest(targetType, projectName))}
-          className="text-muted-foreground hover:text-foreground"
+          className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
         >
           <Sparkles className="size-3.5" />
           Template
         </Button>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 overflow-auto">
-        <div
-          aria-hidden="true"
-          className="sticky left-0 shrink-0 select-none border-r border-border/60 bg-muted/20 px-3.5 py-3 text-right font-mono text-xs leading-6 text-muted-foreground/50 dark:bg-zinc-950/40"
-        >
-          {Array.from({ length: lineCount }, (_, i) => (
-            <div key={i + 1}>{i + 1}</div>
-          ))}
-        </div>
-
-        <textarea
-          ref={textareaRef}
-          aria-label={fileName}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          placeholder={
-            targetType === "docker_compose"
-              ? "# Define your Docker Compose services here..."
-              : "# Define your Kubernetes manifests here (separate with ---)..."
-          }
-          rows={lineCount}
-          className="min-h-full w-full flex-1 resize-none bg-transparent px-4 py-3 font-mono text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground/50"
-        />
-      </div>
+      <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />
     </div>
   )
 }
