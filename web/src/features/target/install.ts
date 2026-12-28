@@ -45,10 +45,11 @@ export function buildInstallCommand(
     return `docker run -d \\
   --name lane-agent-${targetName} \\
   --restart unless-stopped \\
+  -e LANE_AGENT_TOKEN='${token}' \\
   -v /var/run/docker.sock:/var/run/docker.sock \\
   -v /var/lib/lane:/var/lib/lane \\
   ghcr.io/hstarorg/lane:latest \\
-  -agent -token '${token}'`
+  -agent`
   }
 
   return `kubectl apply -f - <<'EOF'
