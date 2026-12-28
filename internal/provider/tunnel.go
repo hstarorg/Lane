@@ -89,7 +89,7 @@ func (h *AgentHub) Claim(targetID int64, instanceID string) error {
 		h.sessions[targetID] = s
 		return nil
 	}
-	if instanceID != "" && s.instanceID != "" && s.instanceID != instanceID && s.waiterCh != nil {
+	if instanceID != "" && s.instanceID != "" && s.instanceID != instanceID && (s.waiterCh != nil || time.Now().Before(s.expiresAt)) {
 		return errs.Conflict("another agent instance is already connected with this token")
 	}
 	if instanceID != "" {
