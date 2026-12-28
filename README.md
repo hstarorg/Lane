@@ -1,12 +1,14 @@
 # Lane
 
-Lightweight self-hosted deployment and release platform for Docker Compose and Kubernetes.
+**中文** | [English](./README.en.md)
 
-Server and remote Agent share the same single binary and container image (`ghcr.io/hstarorg/lane`).
+面向 Docker Compose 与 Kubernetes 的轻量级自托管部署与发布平台。
 
-## Quick Start
+服务端与远程 Agent 共享同一个单二进制产物与容器镜像（`ghcr.io/hstarorg/lane`）。
 
-### Server
+## 快速开始
+
+### 启动服务端
 
 ```sh
 docker run -d \
@@ -18,11 +20,11 @@ docker run -d \
   ghcr.io/hstarorg/lane:latest
 ```
 
-Open `http://localhost:8080` to finish initial setup. Mounting `/var/run/docker.sock` automatically enables the built-in local Docker target.
+打开 `http://localhost:8080` 完成初始化设置。挂载 `/var/run/docker.sock` 会自动启用内置的本地 Docker 目标节点。
 
-### Remote Agent
+### 接入远程 Agent
 
-Create a target in **Targets** to get a token (or copy the generated Docker / Kubernetes command directly from the UI):
+在 **Targets** 页面创建目标节点获取 Token（或直接从页面复制生成的 Docker / Kubernetes 部署命令）：
 
 ```sh
 docker run -d \
@@ -34,14 +36,16 @@ docker run -d \
   -agent -token '<TOKEN>'
 ```
 
-For Kubernetes, use the `kubectl apply` manifest generated in the UI (runs the same image with `args: ["-agent"]` and `LANE_AGENT_TOKEN`).
+Kubernetes 集群可直接使用页面生成的 `kubectl apply` 清单（运行同一镜像，通过 `args: ["-agent"]` 和 `LANE_AGENT_TOKEN` 接入）。
 
-### Private Registries
+### 私有镜像仓库
 
-Docker registry credentials live in `~/.docker/config.json` (not in `docker.sock`).
+推荐直接在 **Settings → Registries** 中添加私有仓库凭据（支持连接测试、全局加密存储，部署时自动注入本地与远程 Agent）。
 
-- **Linux host** (after `docker login`): add `-v ~/.docker/config.json:/root/.docker/config.json:ro`.
-- **Docker Desktop / keychain `credsStore`** (macOS, etc.): credentials are stored in the host keychain and cannot be mounted directly; generate a container-readable config once and mount `/var/lib/lane/.docker` as `/root/.docker`:
+如需复用宿主机 Docker 凭据，Docker 认证信息位于 `~/.docker/config.json`（不在 `docker.sock` 中）：
+
+- **Linux 宿主机**（执行 `docker login` 后）：挂载 `-v ~/.docker/config.json:/root/.docker/config.json:ro`。
+- **Docker Desktop / 系统钥匙串 `credsStore`**（macOS 等）：凭据保存在宿主机钥匙串中无法直接挂载，可先生成容器可读的配置目录并挂载 `/var/lib/lane/.docker` 到 `/root/.docker`：
 
 ```sh
 docker run --rm -it --entrypoint /usr/local/bin/docker \
@@ -49,22 +53,22 @@ docker run --rm -it --entrypoint /usr/local/bin/docker \
   ghcr.io/hstarorg/lane:latest login ghcr.io
 ```
 
-Then start Lane with `-v /var/lib/lane/.docker:/root/.docker:ro`.
+随后启动 Lane 时加上 `-v /var/lib/lane/.docker:/root/.docker:ro` 即可。
 
-## Configuration
+## 环境变量
 
-| Variable | Default (Docker) | Description |
+| 变量 | 默认值（Docker） | 说明 |
 | :--- | :--- | :--- |
-| `LANE_ADDR` | `:80` | HTTP listen address (`:8080` outside Docker) |
-| `LANE_DB` | `/var/lib/lane/lane.db` | SQLite file path or `postgres://...` URL |
-| `LANE_SECRET_KEY` | auto-generated | Optional encryption key for project secrets |
-| `LANE_AGENT_TOKEN` | — | Agent token (alternative to `-token`) |
-| `LANE_AGENT_SERVER` | — | Optional control plane URL override (alternative to `-server`) |
+| `LANE_ADDR` | `:80` | HTTP 监听地址（非 Docker 环境默认 `:8080`） |
+| `LANE_DB` | `/var/lib/lane/lane.db` | SQLite 文件路径或 `postgres://...` 连接串 |
+| `LANE_SECRET_KEY` | 自动生成 | 项目密钥与仓库凭据的可选加密主密钥 |
+| `LANE_AGENT_TOKEN` | — | Agent 认证 Token（等同于 `-token` 参数） |
+| `LANE_AGENT_SERVER` | — | 可选的控制面地址覆盖（等同于 `-server` 参数） |
 
-## Development
+## 本地开发
 
 ```sh
-make deps   # install Go & frontend dependencies
-make dev    # start backend (:8080) + Vite HMR (:5173)
-make build  # build single binary (bin/lane)
+make deps   # 安装 Go 与前端依赖
+make dev    # 启动后端 (:8080) + Vite HMR (:5173)
+make build  # 构建前后端一体化单二进制 (bin/lane)
 ```
