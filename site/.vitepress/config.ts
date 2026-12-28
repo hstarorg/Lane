@@ -89,8 +89,8 @@ export default defineConfig({
         },
         footer: {
           message:
-            '基于 MIT 协议开源发布 · <a href="https://github.com/hstarorg/Lane/releases" target="_blank" rel="noreferrer">Releases</a> · <a href="https://github.com/hstarorg/Lane/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a> · <a href="https://github.com/hstarorg/Lane/issues" target="_blank" rel="noreferrer">Issues</a>',
-          copyright: 'Copyright © 2026 Lane Contributors',
+            '基于 <a href="https://github.com/hstarorg/Lane/blob/main/LICENSE" target="_blank" rel="noreferrer">MITNC-1.1</a>（Source-Available / Anti-Capture）发布 · <a href="https://github.com/hstarorg/Lane/releases" target="_blank" rel="noreferrer">Releases</a> · <a href="https://github.com/hstarorg/Lane/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a> · <a href="https://github.com/hstarorg/Lane/issues" target="_blank" rel="noreferrer">Issues</a>',
+          copyright: 'Copyright © 2026 hstarorg',
         },
       },
     },
@@ -128,8 +128,8 @@ export default defineConfig({
         },
         footer: {
           message:
-            'Released under the MIT License · <a href="https://github.com/hstarorg/Lane/releases" target="_blank" rel="noreferrer">Releases</a> · <a href="https://github.com/hstarorg/Lane/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a> · <a href="https://github.com/hstarorg/Lane/issues" target="_blank" rel="noreferrer">Issues</a>',
-          copyright: 'Copyright © 2026 Lane Contributors',
+            'Released under <a href="https://github.com/hstarorg/Lane/blob/main/LICENSE" target="_blank" rel="noreferrer">MITNC-1.1</a> (Source-Available / Anti-Capture) · <a href="https://github.com/hstarorg/Lane/releases" target="_blank" rel="noreferrer">Releases</a> · <a href="https://github.com/hstarorg/Lane/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a> · <a href="https://github.com/hstarorg/Lane/issues" target="_blank" rel="noreferrer">Issues</a>',
+          copyright: 'Copyright © 2026 hstarorg',
         },
       },
     },

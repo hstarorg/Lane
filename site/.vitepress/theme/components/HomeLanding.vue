@@ -28,7 +28,7 @@ interface StartTab {
 const copy = computed(() => {
   if (isEn.value) {
     return {
-      pill: 'Open-source · Single binary for linux/amd64 & arm64',
+      pill: 'Source-available (MITNC-1.1) · Single binary for linux/amd64 & arm64',
       heroTitle: 'One binary to deploy Docker Compose and Kubernetes.',
       heroDesc:
         'A lightweight self-hosted deployment platform for solo developers. Keep native YAML, stream 5-step deploy logs, open container Bash in the browser, and connect remote nodes with zero inbound ports.',
@@ -45,7 +45,7 @@ const copy = computed(() => {
       heroFacts: [
         'SQLite out of the box, PostgreSQL ready',
         'Zero inbound ports on remote nodes',
-        'MIT License',
+        'MITNC-1.1 (Source-Available)',
       ],
       screens: [
         {
@@ -211,14 +211,14 @@ const copy = computed(() => {
         },
       ] as StartTab[],
       closingTitle: 'Deploy cleaner, sleep easier.',
-      closingDesc: 'Open source under the MIT License. Multi-arch images published to GHCR on every release.',
+      closingDesc: 'Source-available under MITNC-1.1 (Anti-Capture). Multi-arch images published to GHCR on every release.',
       closingDocs: 'Read the Guide',
       closingSecurity: 'Security & Reverse Proxy',
     }
   }
 
   return {
-    pill: '开源自托管 · Go + React 单二进制 · linux/amd64 & arm64',
+    pill: '自托管源码可用（MITNC-1.1）· Go + React 单二进制 · linux/amd64 & arm64',
     heroTitle: '一个单二进制，统一部署 Docker Compose 与 Kubernetes。',
     heroDesc:
       '面向个人开发者的轻量级自托管部署平台。保留原生 YAML 无锁定，内置 5 步实时部署日志、浏览器容器终端，以及目标机零入站端口的反向 Agent。',
@@ -235,7 +235,7 @@ const copy = computed(() => {
     heroFacts: [
       'SQLite 开箱即用，支持 PostgreSQL',
       '远程节点零入站端口',
-      'MIT 开源协议',
+      'MITNC-1.1 协议',
     ],
     screens: [
       {
@@ -400,7 +400,7 @@ const copy = computed(() => {
       },
     ] as StartTab[],
     closingTitle: '轻量上线，少一点折腾。',
-    closingDesc: 'MIT 协议完全开源，每次发版自动构建 linux/amd64 与 linux/arm64 多架构镜像至 GHCR。',
+    closingDesc: '采用 MITNC-1.1（Source-Available / Anti-Capture）协议发布，每次发版自动构建 linux/amd64 与 linux/arm64 多架构镜像至 GHCR。',
     closingDocs: '阅读完整文档',
     closingSecurity: '安全与反代配置',
   }
