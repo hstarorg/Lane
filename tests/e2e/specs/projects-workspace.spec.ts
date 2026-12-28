@@ -46,7 +46,7 @@ test("create, edit, save, rename, and delete Compose and Kubernetes projects", a
     page.getByRole("heading", { name: "Renamed Compose App" }),
   ).toBeVisible()
 
-  // Create a Kubernetes project with custom namespace and verify Secrets mask/reveal.
+  // Create a Kubernetes project with custom namespace and verify unified Environment Secret config.
   await page.getByRole("button", { name: "New project" }).first().click()
   const k8sDialog = page.getByRole("dialog")
   await k8sDialog.locator("#project-display-name").fill("Demo K8s Service")
@@ -57,27 +57,18 @@ test("create, edit, save, rename, and delete Compose and Kubernetes projects", a
   await expect(page).not.toHaveURL(composeURL)
   await expect(page).toHaveURL(/\/projects\/prj-[a-z0-9]{8}$/)
   await expect(page.locator(".cm-content")).toContainText("kind: Deployment")
+  await expect(page.locator(".cm-content")).toContainText("secretRef:")
 
-  // Add an encrypted secret in Kubernetes Secrets form and save.
-  const secretsSection = page.locator("section", { hasText: "Secrets" })
-  await secretsSection.getByRole("button", { name: "Add" }).click()
-  await secretsSection.getByLabel("Secret key").fill("API_TOKEN")
-  await secretsSection
-    .getByLabel("Secret value for API_TOKEN")
-    .fill("k8s-secret-999")
+  // Save environment variables in unified Environment panel (synced to Secret <project>-env).
+  const k8sEnvEditor = page.getByLabel("Environment variables (.env)")
+  await k8sEnvEditor.fill("API_TOKEN=k8s-secret-999\nAPP_ENV=prod")
   await page.getByRole("button", { name: "Save", exact: true }).click()
   await expect(page.getByRole("status")).toContainText(/saved/i)
 
-  // Reload and verify secret is masked by default, then revealed on demand.
   await page.reload()
-  await expect(secretsSection.getByText("API_TOKEN")).toBeVisible()
-  await expect(secretsSection.getByText("••••••••")).toBeVisible()
-  await secretsSection
-    .getByRole("button", { name: "Reveal secret API_TOKEN" })
-    .click()
-  await expect(
-    secretsSection.getByLabel("Secret value for API_TOKEN"),
-  ).toHaveValue("k8s-secret-999")
+  await expect(page.getByLabel("Environment variables (.env)")).toHaveValue(
+    "API_TOKEN=k8s-secret-999\nAPP_ENV=prod",
+  )
 
   // Delete inactive K8s project from Project settings.
   await page.getByRole("button", { name: "Project settings" }).click()

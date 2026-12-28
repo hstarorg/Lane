@@ -70,8 +70,8 @@ spec:
 		t.Fatalf("prepareK8sManifests: %v", err)
 	}
 
-	// 3 user resources + managed ConfigMap + managed Secret = 5 resources.
-	if bundle.ResourceCount != 5 || !bundle.HasConfigMap || !bundle.HasSecret {
+	// 3 user resources + 1 unified managed env Secret = 4 resources.
+	if bundle.ResourceCount != 4 || !bundle.HasEnvSecret {
 		t.Fatalf("unexpected bundle counts: %+v", bundle)
 	}
 	if len(bundle.Workloads) != 1 || bundle.Workloads[0].Kind != "deployment" || bundle.Workloads[0].Name != "web" {
@@ -137,11 +137,16 @@ spec:
 		t.Fatalf("cronjob pod template labels = %+v", cjPodLabels)
 	}
 
-	if _, ok := byKindName["configmap/demo-app-env"]; !ok {
-		t.Fatalf("missing managed configmap/demo-app-env")
+	envSecret, ok := byKindName["secret/demo-app-env"]
+	if !ok {
+		t.Fatalf("missing managed secret/demo-app-env")
 	}
-	if _, ok := byKindName["secret/demo-app-secrets"]; !ok {
-		t.Fatalf("missing managed secret/demo-app-secrets")
+	sdata := getMap(envSecret, "stringData")
+	if stringField(sdata, "APP_ENV") != "production" || stringField(sdata, "DB_PASS") != "s3cr3t" {
+		t.Fatalf("expected merged env+secrets in secret/demo-app-env stringData, got %+v", sdata)
+	}
+	if _, hasCM := byKindName["configmap/demo-app-env"]; hasCM {
+		t.Fatalf("did not expect managed configmap/demo-app-env")
 	}
 }
 
