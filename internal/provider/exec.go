@@ -125,7 +125,7 @@ type ptyExecSession struct {
 	cmd       *exec.Cmd
 	ptmx      *os.File
 	closeOnce sync.Once
-	waitOnce  sync.Once
+	done      chan struct{}
 	waitErr   error
 }
 
@@ -149,10 +149,22 @@ func startPTYSession(
 		return nil, fmt.Errorf("start pty %s: %w", name, err)
 	}
 
-	s := &ptyExecSession{cmd: cmd, ptmx: ptmx}
+	s := &ptyExecSession{
+		cmd:  cmd,
+		ptmx: ptmx,
+		done: make(chan struct{}),
+	}
+	// Always reap the child process so callers that only call Close() never leave <defunct> zombies.
 	go func() {
-		<-ctx.Done()
-		_ = s.Close()
+		s.waitErr = cmd.Wait()
+		close(s.done)
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = s.Close()
+		case <-s.done:
+		}
 	}()
 	return s, nil
 }
@@ -182,9 +194,7 @@ func (s *ptyExecSession) Close() error {
 }
 
 func (s *ptyExecSession) Wait() error {
-	s.waitOnce.Do(func() {
-		s.waitErr = s.cmd.Wait()
-	})
+	<-s.done
 	return s.waitErr
 }
 

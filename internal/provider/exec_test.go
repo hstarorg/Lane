@@ -82,6 +82,30 @@ func TestStartPTYSessionInteractiveIO(t *testing.T) {
 	_ = sess.Wait()
 }
 
+func TestStartPTYSessionReapsChildOnCloseWithoutWait(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	sess, err := startPTYSession(ctx, "", nil, 80, 24, "sh", "-c", "sleep 30")
+	if err != nil {
+		t.Fatalf("startPTYSession: %v", err)
+	}
+	ptySess := sess.(*ptyExecSession)
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	select {
+	case <-ptySess.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("child process was not reaped after Close() without calling Wait()")
+	}
+	if ptySess.cmd.ProcessState == nil {
+		t.Fatal("expected non-nil ProcessState after reaping")
+	}
+}
+
 func TestAgentHubSendControlCoalescesExecInput(t *testing.T) {
 	hub := NewAgentHub()
 	hub.SetAgentMeta(7, AgentProtocolVersion, SupportedAgentCommands())
