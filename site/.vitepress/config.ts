@@ -88,7 +88,8 @@ export default defineConfig({
           text: '在 GitHub 上编辑此页',
         },
         footer: {
-          message: '基于 MIT 协议开源发布',
+          message:
+            '基于 MIT 协议开源发布 · <a href="https://github.com/hstarorg/Lane/releases" target="_blank" rel="noreferrer">Releases</a> · <a href="https://github.com/hstarorg/Lane/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a> · <a href="https://github.com/hstarorg/Lane/issues" target="_blank" rel="noreferrer">Issues</a>',
           copyright: 'Copyright © 2026 Lane Contributors',
         },
       },
@@ -126,7 +127,8 @@ export default defineConfig({
           text: 'Edit this page on GitHub',
         },
         footer: {
-          message: 'Released under the MIT License.',
+          message:
+            'Released under the MIT License · <a href="https://github.com/hstarorg/Lane/releases" target="_blank" rel="noreferrer">Releases</a> · <a href="https://github.com/hstarorg/Lane/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a> · <a href="https://github.com/hstarorg/Lane/issues" target="_blank" rel="noreferrer">Issues</a>',
           copyright: 'Copyright © 2026 Lane Contributors',
         },
       },

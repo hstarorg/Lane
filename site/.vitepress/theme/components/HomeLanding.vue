@@ -12,6 +12,8 @@ interface ScreenItem {
   src: string
   alt: string
   caption: string
+  isVideo?: boolean
+  poster?: string
 }
 
 interface StartTab {
@@ -53,6 +55,16 @@ const copy = computed(() => {
           src: '/images/overview.webp',
           alt: 'Lane workspace overview',
           caption: 'Track running projects, online target health, and recent releases in one clear dashboard.',
+        },
+        {
+          id: 'demo',
+          label: 'Live Demo (20s)',
+          path: 'lane.hstar.org/projects · live walkthrough',
+          src: '/images/demo.webm',
+          poster: '/images/overview.webp',
+          alt: 'Lane 20-second workflow demo',
+          caption: 'Unedited 20-second recording: create a Compose project, deploy with 5-step live logs, and open container Bash.',
+          isVideo: true,
         },
         {
           id: 'edit',
@@ -233,6 +245,16 @@ const copy = computed(() => {
         src: '/images/overview.webp',
         alt: 'Lane 首页概览',
         caption: '在一个清爽的视图中掌握所有项目状态、在线目标节点数与近期发布记录。',
+      },
+      {
+        id: 'demo',
+        label: '实操演示 (20s)',
+        path: 'lane.hstar.org/projects · 实机录屏',
+        src: '/images/demo.webm',
+        poster: '/images/overview.webp',
+        alt: 'Lane 20 秒完整部署与终端实操演示',
+        caption: '无剪辑 20 秒实机录屏：新建 Compose 项目、5 步实时部署、查看容器日志并直接打开交互式 Bash。',
+        isVideo: true,
       },
       {
         id: 'edit',
@@ -478,9 +500,18 @@ async function copyText(key: string, text: string) {
                 type="button"
                 role="tab"
                 :aria-selected="activeScreen.id === item.id"
-                :class="['lane-tab', { active: activeScreen.id === item.id }]"
+                :class="['lane-tab', { active: activeScreen.id === item.id, 'is-video': item.isVideo }]"
                 @click="activeScreenId = item.id"
               >
+                <svg
+                  v-if="item.isVideo"
+                  class="lane-play-icon"
+                  viewBox="0 0 12 12"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M3 2.2v7.6L9.8 6 3 2.2z" />
+                </svg>
                 {{ item.label }}
               </button>
             </div>
@@ -499,7 +530,21 @@ async function copyText(key: string, text: string) {
                 <div class="lane-chrome-spacer" />
               </div>
               <div class="lane-window-body">
+                <video
+                  v-if="activeScreen.isVideo"
+                  :key="activeScreen.id"
+                  :src="activeScreen.src"
+                  :poster="activeScreen.poster"
+                  autoplay
+                  loop
+                  muted
+                  playsinline
+                  controls
+                  preload="metadata"
+                  class="lane-screen-img"
+                />
                 <img
+                  v-else
                   :key="activeScreen.id"
                   :src="activeScreen.src"
                   :alt="activeScreen.alt"
@@ -1051,6 +1096,9 @@ async function copyText(key: string, text: string) {
 }
 
 .lane-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 33px;
   padding: 0 14px;
   border: 0;
@@ -1061,6 +1109,12 @@ async function copyText(key: string, text: string) {
   font-weight: 500;
   cursor: pointer;
   transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.lane-play-icon {
+  width: 10px;
+  height: 10px;
+  color: var(--lane-accent);
 }
 
 .lane-tab:hover {
