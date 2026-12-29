@@ -1037,3 +1037,151 @@ func TestLiveReleaseSSECancelKickAndRecovery(t *testing.T) {
 		t.Fatalf("unexpected recovered step statuses: %+v", recovResp.Release.Steps)
 	}
 }
+
+type concurrentCallbackExecutor struct {
+	lateCh chan func(string)
+}
+
+func (e *concurrentCallbackExecutor) RunStep(_ context.Context, _ provider.ReleaseRequest, stepKey string, onLog func(string)) error {
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 20 {
+				onLog(fmt.Sprintf("%s-g%d-line-%d", stepKey, id, i))
+			}
+		}(g)
+	}
+	wg.Wait()
+	if e.lateCh != nil {
+		// Fire a straggler callback right as RunStep returns to verify logClosed guard.
+		go func(cb func(string)) {
+			time.Sleep(5 * time.Millisecond)
+			cb("late-straggler-line")
+		}(onLog)
+	}
+	return nil
+}
+
+func (e *concurrentCallbackExecutor) RunAction(_ context.Context, _ provider.ActionRequest) error {
+	return nil
+}
+
+func (e *concurrentCallbackExecutor) InspectServices(_ context.Context, _ provider.ActionRequest) ([]provider.ServiceRuntime, error) {
+	return nil, nil
+}
+
+func (e *concurrentCallbackExecutor) StreamLogs(_ context.Context, _ provider.LogRequest, onLine func(string)) error {
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 20 {
+				onLine(fmt.Sprintf("stream-g%d-line-%d", id, i))
+			}
+		}(g)
+	}
+	wg.Wait()
+	// Fire a post-return callback to verify writeSSE closed guard never writes to recycled ResponseWriter.
+	go func(cb func(string)) {
+		time.Sleep(5 * time.Millisecond)
+		cb("post-return-straggler")
+	}(onLine)
+	return nil
+}
+
+// TestConcurrentReleaseLogAndSSECallbacksAreRaceFree verifies that concurrent stdout/stderr
+// or remote event callbacks cannot race on release logBuf or SSE ResponseWriter, including after return.
+func TestConcurrentReleaseLogAndSSECallbacksAreRaceFree(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("race-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+	hub := provider.NewAgentHub()
+	locker := provider.NewProjectLocker()
+	logStream := release.NewLiveLogStream()
+	execImpl := &concurrentCallbackExecutor{lateCh: make(chan func(string), 1)}
+
+	srv := server.New(database, nil, "test-race")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, secretKey, hub)
+	projectSvc := project.NewService(database, secretKey, locker, hub, execImpl, execImpl)
+	releaseSvc := release.NewService(database, secretKey, locker, hub, execImpl, execImpl, logStream)
+
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+	project.RegisterRoutes(api, projectSvc, authSvc)
+	release.RegisterRoutes(api, releaseSvc, authSvc)
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "admin",
+		"password": "race-password-1",
+	}, nil, nil)
+	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	now := time.Now().UTC()
+	localTarget := &db.Target{
+		Name:       "local-docker",
+		TargetType: db.TargetTypeDockerCompose,
+		Mode:       db.TargetModeLocal,
+		LastSeenAt: &now,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if _, err := database.NewInsert().Model(localTarget).Exec(ctx); err != nil {
+		t.Fatalf("insert local target: %v", err)
+	}
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects", map[string]any{
+		"display_name":  "Concurrent Logs App",
+		"target_type":   "docker_compose",
+		"target_id":     localTarget.ID,
+		"manifest_yaml": "services:\n  app:\n    image: nginx:alpine\n",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create project = %d %s", rec.Code, rec.Body.String())
+	}
+	var projResp struct {
+		Project project.ProjectView `json:"project"`
+	}
+	decodeJSON(t, rec, &projResp)
+
+	// 1. Concurrent callbacks into release appendLog + straggler after RunStep returns.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projResp.Project.Name+"/releases", map[string]string{
+		"version": "1.0.0",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create release = %d %s", rec.Code, rec.Body.String())
+	}
+	var relResp struct {
+		Release release.ReleaseView `json:"release"`
+	}
+	decodeJSON(t, rec, &relResp)
+
+	done := waitForReleaseTerminal(t, srv, cookie, relResp.Release.ID)
+	if done.Status != db.ReleaseStatusSucceeded {
+		t.Fatalf("expected succeeded release, got %s (%s)", done.Status, done.ErrorMessage)
+	}
+
+	// 2. Concurrent callbacks into project SSE writeSSE + straggler after handler returns.
+	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projResp.Project.Name+"/logs/stream?tail=50", nil, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /logs/stream = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "stream-g0-line-0") {
+		t.Fatalf("expected streamed log events in SSE body")
+	}
+	// Allow straggler goroutines to execute after handler return under -race.
+	time.Sleep(25 * time.Millisecond)
+}

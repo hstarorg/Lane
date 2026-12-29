@@ -376,13 +376,17 @@ func runStreamingCmd(
 	}
 
 	var wg sync.WaitGroup
+	var logMu sync.Mutex
 	stream := func(r io.Reader) {
 		defer wg.Done()
 		sc := bufio.NewScanner(r)
 		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
 		for sc.Scan() {
 			if onLog != nil {
-				onLog(RedactSecrets(sc.Text(), secrets))
+				line := RedactSecrets(sc.Text(), secrets)
+				logMu.Lock()
+				onLog(line)
+				logMu.Unlock()
 			}
 		}
 	}

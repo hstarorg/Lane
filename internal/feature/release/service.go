@@ -419,14 +419,22 @@ func (s *Service) runRelease(
 			StepStatus: db.StepStatusRunning,
 		})
 
+		var logMu sync.Mutex
 		var logBuf strings.Builder
+		logClosed := false
 		appendLog := func(line string) {
+			logMu.Lock()
+			if logClosed {
+				logMu.Unlock()
+				return
+			}
 			if logBuf.Len()+len(line)+1 <= maxStepLogBytes {
 				if logBuf.Len() > 0 {
 					logBuf.WriteByte('\n')
 				}
 				logBuf.WriteString(line)
 			}
+			logMu.Unlock()
 			s.stream.Publish(rel.ID, StreamEvent{
 				Type:      "log",
 				ReleaseID: rel.ID,
@@ -434,6 +442,13 @@ func (s *Service) runRelease(
 				StepKey:   step.StepKey,
 				LogLine:   line,
 			})
+		}
+		snapshotLog := func() string {
+			logMu.Lock()
+			logClosed = true
+			text := logBuf.String()
+			logMu.Unlock()
+			return text
 		}
 
 		var stepErr error
@@ -448,11 +463,12 @@ func (s *Service) runRelease(
 		}
 
 		stepEnd := time.Now().UTC()
+		stepLogText := snapshotLog()
 		if stepErr != nil {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				_, _ = s.db.NewUpdate().
 					Model((*db.ReleaseStep)(nil)).
-					Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusCanceled, "canceled by user", logBuf.String(), stepEnd).
+					Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusCanceled, "canceled by user", stepLogText, stepEnd).
 					Where("id = ?", step.ID).
 					Exec(dbCtx)
 				s.finishCanceled(dbCtx, rel.ID, step.StepOrder+1)
@@ -461,7 +477,7 @@ func (s *Service) runRelease(
 			errMsg := provider.RedactSecrets(stepErr.Error(), provider.MergeRedactSecrets(secrets, registries))
 			_, _ = s.db.NewUpdate().
 				Model((*db.ReleaseStep)(nil)).
-				Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusFailed, errMsg, logBuf.String(), stepEnd).
+				Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusFailed, errMsg, stepLogText, stepEnd).
 				Where("id = ?", step.ID).
 				Exec(dbCtx)
 			_, _ = s.db.NewUpdate().
@@ -489,7 +505,7 @@ func (s *Service) runRelease(
 
 		_, _ = s.db.NewUpdate().
 			Model((*db.ReleaseStep)(nil)).
-			Set("status = ?, log_text = ?, finished_at = ?", db.StepStatusSucceeded, logBuf.String(), stepEnd).
+			Set("status = ?, log_text = ?, finished_at = ?", db.StepStatusSucceeded, stepLogText, stepEnd).
 			Where("id = ?", step.ID).
 			Exec(dbCtx)
 		s.stream.Publish(rel.ID, StreamEvent{

@@ -163,9 +163,21 @@ func handleStreamLogs(svc *Service) echo.HandlerFunc {
 		res.WriteHeader(http.StatusOK)
 
 		rc := http.NewResponseController(res)
+		var writeMu sync.Mutex
+		streamClosed := false
+		defer func() {
+			writeMu.Lock()
+			streamClosed = true
+			writeMu.Unlock()
+		}()
 		writeSSE := func(eventName string, payload any) {
 			data, err := json.Marshal(payload)
 			if err != nil {
+				return
+			}
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			if streamClosed {
 				return
 			}
 			_, _ = fmt.Fprintf(res, "event: %s\ndata: %s\n\n", eventName, data)
