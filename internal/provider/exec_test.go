@@ -108,12 +108,12 @@ func TestStartPTYSessionReapsChildOnCloseWithoutWait(t *testing.T) {
 
 func TestAgentHubSendControlCoalescesExecInput(t *testing.T) {
 	hub := NewAgentHub()
-	hub.SetAgentMeta(7, AgentProtocolVersion, SupportedAgentCommands())
+	hub.SetAgentMeta(7, "", AgentProtocolVersion, SupportedAgentCommands())
 
 	// Seed active session lease so SendControl accepts commands.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _ = hub.Poll(ctx, 7, time.Millisecond)
+	_, _ = hub.Poll(ctx, 7, "", time.Millisecond)
 
 	for _, chunk := range []string{"ls ", "-la\n"} {
 		err := hub.SendControl(7, AgentCommand{
@@ -129,7 +129,7 @@ func TestAgentHubSendControlCoalescesExecInput(t *testing.T) {
 		}
 	}
 
-	cmd, disconnected := hub.Poll(context.Background(), 7, time.Second)
+	cmd, disconnected := hub.Poll(context.Background(), 7, "", time.Second)
 	if disconnected || cmd == nil {
 		t.Fatalf("expected coalesced command, got cmd=%v disconnected=%v", cmd, disconnected)
 	}
@@ -145,12 +145,12 @@ func TestAgentHubSendControlCoalescesExecInput(t *testing.T) {
 
 func TestRemoteExecSessionCoalescesRapidWritesAndResizes(t *testing.T) {
 	hub := NewAgentHub()
-	hub.SetAgentMeta(9, AgentProtocolVersion, SupportedAgentCommands())
+	hub.SetAgentMeta(9, "", AgentProtocolVersion, SupportedAgentCommands())
 
 	// Seed active session lease.
 	seedCtx, cancelSeed := context.WithCancel(context.Background())
 	cancelSeed()
-	_, _ = hub.Poll(seedCtx, 9, time.Millisecond)
+	_, _ = hub.Poll(seedCtx, 9, "", time.Millisecond)
 
 	sess, err := OpenRemoteExec(context.Background(), hub, 9, "exec-coal-1", ExecRequest{
 		ProjectName: "prj-demo",
@@ -165,7 +165,7 @@ func TestRemoteExecSessionCoalescesRapidWritesAndResizes(t *testing.T) {
 	defer func() { _ = sess.Close() }()
 
 	// Consume the initial "exec" command so the queue is empty.
-	openCmd, disconnected := hub.Poll(context.Background(), 9, time.Second)
+	openCmd, disconnected := hub.Poll(context.Background(), 9, "", time.Second)
 	if disconnected || openCmd == nil || openCmd.Kind != "exec" {
 		t.Fatalf("expected initial exec cmd, got %+v disconnected=%v", openCmd, disconnected)
 	}
@@ -183,7 +183,7 @@ func TestRemoteExecSessionCoalescesRapidWritesAndResizes(t *testing.T) {
 		t.Fatalf("Resize 2: %v", err)
 	}
 
-	cmd, disconnected := hub.Poll(context.Background(), 9, time.Second)
+	cmd, disconnected := hub.Poll(context.Background(), 9, "", time.Second)
 	if disconnected || cmd == nil || cmd.Kind != "exec_input" {
 		t.Fatalf("expected coalesced exec_input cmd, got %+v disconnected=%v", cmd, disconnected)
 	}
@@ -199,7 +199,7 @@ func TestRemoteExecSessionCoalescesRapidWritesAndResizes(t *testing.T) {
 	// Ensure no extra trailing commands were queued from the burst.
 	checkCtx, cancelCheck := context.WithTimeout(context.Background(), 60*time.Millisecond)
 	defer cancelCheck()
-	if extra, _ := hub.Poll(checkCtx, 9, 50*time.Millisecond); extra != nil {
+	if extra, _ := hub.Poll(checkCtx, 9, "", 50*time.Millisecond); extra != nil {
 		t.Fatalf("expected no extra queued commands, got %+v", extra)
 	}
 }

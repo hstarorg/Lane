@@ -155,6 +155,7 @@ func (s *Service) Create(ctx context.Context, name string, targetType db.TargetT
 	if _, err := s.db.NewInsert().Model(row).Exec(ctx); err != nil {
 		return TargetView{}, "", db.WrapErr(err)
 	}
+	s.hub.SetActiveToken(row.ID, row.TokenHash)
 	return s.toView(row), encodeAgentToken(serverURL, secret), nil
 }
 
@@ -241,7 +242,7 @@ func (s *Service) ResetToken(ctx context.Context, id int64, serverURL string) (T
 	if _, err := s.db.NewUpdate().Model(row).Column("token_hash", "token_encrypted", "updated_at").WherePK().Exec(ctx); err != nil {
 		return TargetView{}, "", db.WrapErr(err)
 	}
-	s.hub.Disconnect(row.ID)
+	s.hub.RotateToken(row.ID, row.TokenHash)
 	return s.toView(row), encodeAgentToken(serverURL, secret), nil
 }
 
@@ -273,7 +274,7 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 		Exec(ctx); err != nil {
 		return fmt.Errorf("soft delete target: %w", err)
 	}
-	s.hub.Disconnect(id)
+	s.hub.RevokeTarget(id)
 	return nil
 }
 

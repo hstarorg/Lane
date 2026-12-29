@@ -5,14 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
+	"github.com/hstarorg/lane/internal/feature/target"
+	"github.com/hstarorg/lane/internal/provider"
 	"github.com/hstarorg/lane/internal/server"
 )
 
@@ -372,6 +376,111 @@ func TestAuthLoginRateLimit(t *testing.T) {
 	srv.ServeHTTP(otherRec, req)
 	if otherRec.Code != http.StatusUnauthorized {
 		t.Fatalf("different IP status = %d, want 401", otherRec.Code)
+	}
+}
+
+func TestAuthSlowBodyRequestBlockedAfterSessionRevoke(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("slow-auth-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+
+	srv := server.New(database, nil, "test-auth-slow-body")
+	api := srv.Group("/api/v1")
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, secretKey, provider.NewAgentHub())
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Create owner (session 1) and login a second session (session 2).
+	rec1 := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "correct-password-1",
+	}, nil, nil)
+	c1 := findCookie(rec1.Result().Cookies(), auth.SessionCookieName)
+
+	rec2 := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "correct-password-1",
+	}, nil, nil)
+	c2 := findCookie(rec2.Result().Cookies(), auth.SessionCookieName)
+
+	// Find session 2 ID from session 1.
+	listRec := doJSON(srv, http.MethodGet, "/api/v1/auth/sessions", nil, c1, nil)
+	var listResp struct {
+		Sessions []struct {
+			ID        int64 `json:"id"`
+			IsCurrent bool  `json:"is_current"`
+		} `json:"sessions"`
+	}
+	decodeJSON(t, listRec, &listResp)
+	var session2ID int64
+	for _, s := range listResp.Sessions {
+		if !s.IsCurrent {
+			session2ID = s.ID
+		}
+	}
+	if session2ID == 0 {
+		t.Fatal("missing second session ID")
+	}
+
+	// Start a slow-body POST /api/v1/targets using session 2 so RequireAuth succeeds before body completes.
+	pr, pw := io.Pipe()
+	slowReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/targets", pr)
+	if err != nil {
+		t.Fatalf("new slow req: %v", err)
+	}
+	slowReq.AddCookie(c2)
+	slowReq.Header.Set("Content-Type", "application/json")
+
+	statusCh := make(chan int, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(slowReq)
+		if err != nil {
+			statusCh <- -1
+			return
+		}
+		_ = resp.Body.Close()
+		statusCh <- resp.StatusCode
+	}()
+
+	_, _ = pw.Write([]byte(`{"name":"hijacked-target",`))
+	time.Sleep(60 * time.Millisecond)
+
+	// Revoke session 2 while its slow-body request is in flight.
+	revokeRec := doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/auth/sessions/%d", session2ID), nil, c1, nil)
+	if revokeRec.Code != http.StatusNoContent {
+		t.Fatalf("revoke session 2 = %d %s", revokeRec.Code, revokeRec.Body.String())
+	}
+
+	// Release the rest of the slow body.
+	_, _ = pw.Write([]byte(`"target_type":"docker_compose"}`))
+	_ = pw.Close()
+
+	if status := <-statusCh; status != http.StatusUnauthorized {
+		t.Fatalf("slow-body request after session revoke = %d, want 401", status)
+	}
+
+	// Verify no target was created by the revoked session.
+	targetsRec := doJSON(srv, http.MethodGet, "/api/v1/targets", nil, c1, nil)
+	var targetsResp struct {
+		Targets []target.TargetView `json:"targets"`
+	}
+	decodeJSON(t, targetsRec, &targetsResp)
+	for _, tg := range targetsResp.Targets {
+		if tg.Name == "hijacked-target" {
+			t.Fatal("revoked slow-body request unexpectedly created target")
+		}
 	}
 }
 

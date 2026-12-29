@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -916,5 +917,158 @@ func TestRemoteAgentP2ProtocolCapabilitiesTLSAndCommands(t *testing.T) {
 		AgentInfo:    &db.TargetAgentInfo{Hostname: "check-mismatch"},
 	}); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
 		t.Fatalf("expected CheckAgent capability mismatch 400, got %v", err)
+	}
+}
+
+func TestAgentRevocationSlowBodyAndEmptyDisconnectGuards(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("agent-revocation-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+
+	hub := provider.NewAgentHub()
+	srv := server.New(database, nil, "test-agent-sec")
+	api := srv.Group("/api/v1")
+
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, secretKey, hub)
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	rec := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	cookie := findCookie(rec.Result().Cookies(), auth.SessionCookieName)
+
+	rec = doJSON(srv, http.MethodPost, "/api/v1/targets", map[string]string{
+		"name":        "sec-edge-01",
+		"target_type": "docker_compose",
+		"server_url":  ts.URL,
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create target = %d %s", rec.Code, rec.Body.String())
+	}
+	var targetResp struct {
+		Target target.TargetView `json:"target"`
+		Token  string            `json:"token"`
+	}
+	decodeJSON(t, rec, &targetResp)
+	_, oldSecret, err := provider.DecodeAgentToken(targetResp.Token)
+	if err != nil {
+		t.Fatalf("DecodeAgentToken: %v", err)
+	}
+
+	// Start a legitimate named agent.
+	agentCtx, stopAgent := context.WithCancel(ctx)
+	agentDone := make(chan error, 1)
+	go func() {
+		agentDone <- provider.RunAgent(agentCtx, provider.AgentConfig{
+			Token:        targetResp.Token,
+			InstanceID:   "host-legit",
+			PollTimeout:  200 * time.Millisecond,
+			Capabilities: []db.TargetType{db.TargetTypeDockerCompose},
+			AgentInfo:    &db.TargetAgentInfo{Hostname: "legit-box"},
+		})
+	}()
+	var stopOnce sync.Once
+	shutdownAgent := func() {
+		stopOnce.Do(func() {
+			stopAgent()
+			<-agentDone
+		})
+	}
+	defer shutdownAgent()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !hub.IsOnline(targetResp.Target.ID) && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !hub.IsOnline(targetResp.Target.ID) {
+		t.Fatal("legit agent did not come online")
+	}
+
+	// 1. Empty instance_id on /api/v1/agent/disconnect must NOT kick an active named agent.
+	discRec := doJSON(srv, http.MethodPost, "/api/v1/agent/disconnect", map[string]string{
+		"instance_id": "",
+	}, nil, map[string]string{"Authorization": "Bearer " + oldSecret})
+	if discRec.Code != http.StatusNoContent {
+		t.Fatalf("empty instance_id disconnect = %d, want 204", discRec.Code)
+	}
+	if !hub.IsOnline(targetResp.Target.ID) {
+		t.Fatal("empty instance_id disconnect kicked active named agent")
+	}
+
+	// 2. Slow-body /api/v1/agent/poll initiated BEFORE ResetToken must fail with 401
+	// and must not re-claim the target once body finishes after ResetToken.
+	shutdownAgent()
+
+	pr, pw := io.Pipe()
+	slowReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/agent/poll", pr)
+	if err != nil {
+		t.Fatalf("new slow poll req: %v", err)
+	}
+	slowReq.Header.Set("Authorization", "Bearer "+oldSecret)
+	slowReq.Header.Set("Content-Type", "application/json")
+
+	slowStatusCh := make(chan int, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(slowReq)
+		if err != nil {
+			slowStatusCh <- -1
+			return
+		}
+		_ = resp.Body.Close()
+		slowStatusCh <- resp.StatusCode
+	}()
+
+	// Write partial JSON so the server enters bindLimitedJSON and blocks waiting for body completion.
+	_, _ = pw.Write([]byte(`{"instance_id":"rogue-slow",`))
+	time.Sleep(50 * time.Millisecond)
+
+	// Rotate agent token while the slow request is parked reading its body.
+	resetRec := doJSON(srv, http.MethodPost, fmt.Sprintf("/api/v1/targets/%d/reset-token", targetResp.Target.ID), nil, cookie, nil)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("reset-token = %d %s", resetRec.Code, resetRec.Body.String())
+	}
+
+	// Finish sending the slow body.
+	_, _ = pw.Write([]byte(`"timeout_ms":200}`))
+	_ = pw.Close()
+
+	if status := <-slowStatusCh; status != http.StatusUnauthorized {
+		t.Fatalf("slow-body poll after ResetToken = %d, want 401", status)
+	}
+	if hub.IsOnline(targetResp.Target.ID) {
+		t.Fatal("revoked slow-body poll re-claimed target online")
+	}
+
+	// 3. Hub-level token-hash check rejects stale tokens even after Delete (RevokeTarget).
+	if err := hub.Claim(targetResp.Target.ID, "stale", "wrong-hash"); err == nil {
+		t.Fatal("expected hub.Claim to reject stale token hash after rotation")
+	}
+	if hub.TouchLease(targetResp.Target.ID, "wrong-hash") {
+		t.Fatal("expected hub.TouchLease to reject stale token hash after rotation")
+	}
+	if _, ok := hub.ReportEvent(targetResp.Target.ID, "wrong-hash", provider.AgentEvent{CommandID: "c1"}); ok {
+		t.Fatal("expected hub.ReportEvent to reject stale token hash after rotation")
+	}
+
+	delRec := doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/targets/%d", targetResp.Target.ID), nil, cookie, nil)
+	if delRec.Code != http.StatusNoContent {
+		t.Fatalf("delete target = %d %s", delRec.Code, delRec.Body.String())
+	}
+	if err := hub.Claim(targetResp.Target.ID, "after-delete", "any-hash"); err == nil {
+		t.Fatal("expected hub.Claim to reject deleted target")
 	}
 }
