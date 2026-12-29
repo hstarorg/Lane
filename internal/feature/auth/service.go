@@ -187,7 +187,12 @@ func (s *Service) Setup(ctx context.Context, username, password string, meta Ses
 			return errs.Conflict("instance is already initialized")
 		}
 		if _, err := tx.NewInsert().Model(user).Exec(ctx); err != nil {
-			return db.WrapErr(err)
+			wrapped := db.WrapErr(err)
+			var appErr *errs.Error
+			if errors.As(wrapped, &appErr) && appErr.HTTPStatus == 409 {
+				return errs.Conflict("instance is already initialized")
+			}
+			return wrapped
 		}
 		if meta.LastSeenAt.IsZero() {
 			meta.LastSeenAt = now

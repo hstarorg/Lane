@@ -377,6 +377,66 @@ func TestAuthLoginRateLimit(t *testing.T) {
 	if otherRec.Code != http.StatusUnauthorized {
 		t.Fatalf("different IP status = %d, want 401", otherRec.Code)
 	}
+
+	// Default server ignores untrusted X-Forwarded-For (cannot spoof around 429).
+	spoofRec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, map[string]string{"X-Forwarded-For": "203.0.113.99"})
+	if spoofRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted XFF should stay rate-limited (429), got %d", spoofRec.Code)
+	}
+
+	// Behind a configured trusted reverse proxy, distinct XFF clients get independent buckets
+	// while leftmost client-spoofed XFF entries still map to the real rightmost untrusted IP.
+	proxiedSrv := server.New(database, uiFS, "test-auth-proxied")
+	if err := server.ConfigureTrustedProxies(proxiedSrv, "127.0.0.1/32"); err != nil {
+		t.Fatalf("ConfigureTrustedProxies: %v", err)
+	}
+	auth.RegisterRoutes(proxiedSrv.Group("/api/v1"), auth.NewService(database))
+
+	for i := range 10 {
+		r := doJSON(proxiedSrv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+			"username": "",
+			"password": "",
+		}, nil, map[string]string{"X-Forwarded-For": fmt.Sprintf("1.2.3.%d, 198.51.100.55", i)})
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("proxied attacker attempt %d = %d, want 401", i+1, r.Code)
+		}
+	}
+	// 11th attempt from same real client (even with a different spoofed leftmost IP) MUST be 429.
+	if r := doJSON(proxiedSrv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, map[string]string{"X-Forwarded-For": "9.9.9.9, 198.51.100.55"}); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("proxied spoofed leftmost XFF should hit 429, got %d", r.Code)
+	}
+	// Legitimate owner coming through the SAME reverse proxy (127.0.0.1) from a different client IP MUST NOT be locked out.
+	if r := doJSON(proxiedSrv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, map[string]string{"X-Forwarded-For": "203.0.113.10"}); r.Code != http.StatusUnauthorized {
+		t.Fatalf("legitimate client behind trusted proxy was locked out: got %d, want 401", r.Code)
+	}
+
+	// Database-level singleton owner index blocks inserting a second distinct user row even outside Setup's fast-check.
+	now := time.Now().UTC()
+	if _, err := database.NewInsert().Model(&db.User{
+		Username:     "owner1",
+		PasswordHash: "hash1",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}).Exec(ctx); err != nil {
+		t.Fatalf("insert first owner: %v", err)
+	}
+	if _, err := database.NewInsert().Model(&db.User{
+		Username:     "owner2",
+		PasswordHash: "hash2",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}).Exec(ctx); err == nil {
+		t.Fatal("expected uk_users_singleton to reject second user row")
+	}
 }
 
 func TestAuthSlowBodyRequestBlockedAfterSessionRevoke(t *testing.T) {

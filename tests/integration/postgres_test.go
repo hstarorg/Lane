@@ -299,6 +299,16 @@ func TestPostgresMigrationsAndCoreCRUD(t *testing.T) {
 		t.Fatalf("RecoverOrphaned on postgres: %v", err)
 	}
 
+	// Verify uk_users_singleton rejects inserting a second user row directly in PostgreSQL.
+	if _, err := database.NewInsert().Model(&db.User{
+		Username:     "hidden-owner",
+		PasswordHash: "hash",
+		CreatedAt:    time.Now().UTC(),
+		UpdatedAt:    time.Now().UTC(),
+	}).Exec(ctx); err == nil {
+		t.Fatal("expected postgres uk_users_singleton to reject second user row")
+	}
+
 	// Clean up project and target.
 	if rec := doJSON(srv, http.MethodDelete, "/api/v1/projects/"+createdProj.Project.Name, nil, cookie, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete project on postgres = %d %s", rec.Code, rec.Body.String())

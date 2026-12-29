@@ -31,8 +31,9 @@ type Config struct {
 	Addr          string
 	Env           string
 	LogLevel      string
-	DB            string
-	Agent         bool
+	DB             string
+	TrustedProxies string
+	Agent          bool
 	AgentCheck    bool
 	AgentToken    string
 	AgentServer   string
@@ -50,6 +51,7 @@ func LoadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.Env, "env", envOr("LANE_ENV", "dev"), "Environment (dev|prod)")
 	fs.StringVar(&cfg.LogLevel, "log-level", envOr("LANE_LOG_LEVEL", "info"), "Log level (debug|info|warn|error)")
 	fs.StringVar(&cfg.DB, "db", envOr("LANE_DB", "data/lane.db"), "PostgreSQL URL (postgres://...) or SQLite file path")
+	fs.StringVar(&cfg.TrustedProxies, "trusted-proxies", os.Getenv("LANE_TRUSTED_PROXIES"), "Trusted reverse proxy CIDRs/IPs (comma-separated, or 'private') for X-Forwarded-For client IP extraction")
 	fs.BoolVar(&cfg.Agent, "agent", envBool("LANE_AGENT"), "Run as outbound remote execution agent")
 	fs.BoolVar(&cfg.AgentCheck, "check", false, "Run a one-shot connectivity and capability check in -agent mode and exit")
 	fs.StringVar(&cfg.AgentToken, "token", os.Getenv("LANE_AGENT_TOKEN"), "Self-contained agent token")
@@ -128,6 +130,10 @@ func main() {
 	}
 
 	srv := server.New(database, web.DistFS(), buildVersion())
+	if err := server.ConfigureTrustedProxies(srv, cfg.TrustedProxies); err != nil {
+		slog.Error("invalid trusted proxies configuration", "err", err)
+		os.Exit(1)
+	}
 	api := srv.Group("/api/v1")
 
 	authSvc := auth.NewService(database)
