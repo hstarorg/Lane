@@ -70,8 +70,8 @@ spec:
 		t.Fatalf("prepareK8sManifests: %v", err)
 	}
 
-	// 3 user resources + 1 unified managed env Secret = 4 resources.
-	if bundle.ResourceCount != 4 || !bundle.HasEnvSecret {
+	// 3 user resources + 1 managed env Secret + 1 project-scoped registry Secret = 5 resources.
+	if bundle.ResourceCount != 5 || !bundle.HasEnvSecret {
 		t.Fatalf("unexpected bundle counts: %+v", bundle)
 	}
 	if len(bundle.Workloads) != 1 || bundle.Workloads[0].Kind != "deployment" || bundle.Workloads[0].Name != "web" {
@@ -123,8 +123,12 @@ spec:
 		t.Fatalf("expected config-hash to change when env vars change")
 	}
 	pullSecrets, _ := getMap(getMap(getMap(dep, "spec"), "template"), "spec")["imagePullSecrets"].([]any)
-	if len(pullSecrets) != 1 || stringField(pullSecrets[0].(map[string]any), "name") != K8sRegistrySecretName {
-		t.Fatalf("expected %s pull secret, got %+v", K8sRegistrySecretName, pullSecrets)
+	wantPullSecret := K8sProjectRegistrySecretName("demo-app")
+	if len(pullSecrets) != 1 || stringField(pullSecrets[0].(map[string]any), "name") != wantPullSecret {
+		t.Fatalf("expected %s pull secret, got %+v", wantPullSecret, pullSecrets)
+	}
+	if _, ok := byKindName["secret/"+wantPullSecret]; !ok {
+		t.Fatalf("expected project-scoped registry secret %s in rendered k8s bundle", wantPullSecret)
 	}
 
 	cj := byKindName["cronjob/cleanup"]

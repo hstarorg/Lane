@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,18 +11,112 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
 	DockerHubRegistryServer = "https://index.docker.io/v1/"
 	K8sRegistrySecretName   = "lane-registry-auth"
 )
+
+// K8sProjectRegistrySecretName returns the project-scoped imagePullSecret name so
+// multiple projects in the same namespace never overwrite each other's filtered credentials
+// and secrets are cleaned up automatically on prune/down.
+func K8sProjectRegistrySecretName(projectName string) string {
+	if strings.TrimSpace(projectName) == "" {
+		return K8sRegistrySecretName
+	}
+	return projectName + "-registry-auth"
+}
+
+// RegistryServerFromImage resolves a container image reference to its canonical registry server
+// following Docker/OCI reference rules (defaults to DockerHubRegistryServer when no host is specified).
+func RegistryServerFromImage(image string) (string, error) {
+	ref := strings.TrimSpace(image)
+	if ref == "" {
+		return "", errors.New("empty image reference")
+	}
+	// Strip optional @digest before inspecting the first path component.
+	if at := strings.IndexByte(ref, '@'); at >= 0 {
+		ref = ref[:at]
+	}
+	first, _, hasSlash := strings.Cut(ref, "/")
+	if !hasSlash || (!strings.ContainsAny(first, ".:") && !strings.EqualFold(first, "localhost")) {
+		return DockerHubRegistryServer, nil
+	}
+	return NormalizeRegistryServer(first)
+}
+
+// FilterRegistriesForRelease returns only the global registry credentials whose canonical server
+// is actually referenced by an image in the template-expanded manifest_yaml.
+func FilterRegistriesForRelease(req ReleaseRequest, all []RegistryAuth) []RegistryAuth {
+	if len(all) == 0 || strings.TrimSpace(req.ManifestYAML) == "" {
+		return nil
+	}
+	rendered := RenderTemplateVars(req.ManifestYAML, mergedVars(req))
+	referenced := extractReferencedRegistryServers(rendered)
+	if len(referenced) == 0 {
+		return nil
+	}
+	filtered := make([]RegistryAuth, 0, len(referenced))
+	for _, r := range all {
+		srv, err := NormalizeRegistryServer(r.Server)
+		if err != nil {
+			continue
+		}
+		if _, ok := referenced[srv]; ok {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
+}
+
+func extractReferencedRegistryServers(manifestYAML string) map[string]struct{} {
+	servers := make(map[string]struct{})
+	dec := yaml.NewDecoder(bytes.NewReader([]byte(manifestYAML)))
+	for {
+		var doc any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil
+		}
+		collectImageRegistriesFromYAML(doc, servers)
+	}
+	return servers
+}
+
+func collectImageRegistriesFromYAML(node any, dst map[string]struct{}) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			if k == "image" {
+				if img, ok := val.(string); ok {
+					if srv, err := RegistryServerFromImage(img); err == nil {
+						dst[srv] = struct{}{}
+					}
+				}
+				continue
+			}
+			collectImageRegistriesFromYAML(val, dst)
+		}
+	case []any:
+		for _, item := range v {
+			collectImageRegistriesFromYAML(item, dst)
+		}
+	}
+}
 
 type RegistryAuth struct {
 	Server     string `json:"server"`
@@ -273,30 +368,85 @@ func MergeRedactSecrets(secrets map[string]string, registries []RegistryAuth) ma
 }
 
 // TestRegistryAuth verifies connectivity and credentials against a Docker/OCI v2 registry.
-// By default it requires verified HTTPS; when auth.IsInsecure is true it allows self-signed TLS and plain HTTP fallback.
+// By default it requires verified HTTPS; when auth.IsInsecure is true it allows self-signed TLS and plain HTTP fallback
+// only against the registry host itself (cross-host Bearer realms still require verified HTTPS and cannot target cloud metadata IPs).
 func TestRegistryAuth(ctx context.Context, auth RegistryAuth) error {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
+	dialer := &net.Dialer{
+		Timeout:   5 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   blockMetadataDialControl,
+	}
+	baseTr := http.DefaultTransport.(*http.Transport).Clone()
+	baseTr.DialContext = dialer.DialContext
+	defer baseTr.CloseIdleConnections()
+
+	strictClient := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: baseTr,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
+
+	regClient := strictClient
 	if auth.IsInsecure {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in per registry
-		defer tr.CloseIdleConnections()
-		client.Transport = tr
+		insecureTr := baseTr.Clone()
+		insecureTr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // explicit opt-in per registry
+		defer insecureTr.CloseIdleConnections()
+		regClient = &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: insecureTr,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
-	return testRegistryAuthWithClient(ctx, client, auth)
+	return testRegistryAuthWithClients(ctx, regClient, strictClient, auth)
+}
+
+var awsIPv6MetadataIP = net.ParseIP("fd00:ec2::254")
+
+func isBlockedMetadataIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	return awsIPv6MetadataIP != nil && ip.Equal(awsIPv6MetadataIP)
+}
+
+func blockMetadataDialControl(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("invalid dial address")
+	}
+	if isBlockedMetadataIP(net.ParseIP(host)) {
+		return errors.New("blocked link-local or cloud metadata address")
+	}
+	return nil
 }
 
 func testRegistryAuthWithClient(ctx context.Context, client *http.Client, auth RegistryAuth) error {
+	return testRegistryAuthWithClients(ctx, client, client, auth)
+}
+
+func testRegistryAuthWithClients(ctx context.Context, client, strictClient *http.Client, auth RegistryAuth) error {
 	if client.CheckRedirect == nil {
 		cloned := *client
 		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}
 		client = &cloned
+	}
+	if strictClient == nil {
+		strictClient = client
+	} else if strictClient.CheckRedirect == nil {
+		cloned := *strictClient
+		cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		strictClient = &cloned
 	}
 	server, err := NormalizeRegistryServer(auth.Server)
 	if err != nil {
@@ -379,9 +529,21 @@ func testRegistryAuthWithClient(ctx context.Context, client *http.Client, auth R
 			return errors.New("registry auth challenge missing realm")
 		}
 		realmURL, err := url.Parse(realm)
-		validScheme := realmURL != nil && (realmURL.Scheme == "https" || (auth.IsInsecure && realmURL.Scheme == "http"))
-		if err != nil || !validScheme || realmURL.Host == "" {
-			if auth.IsInsecure {
+		if err != nil || realmURL == nil || realmURL.Host == "" {
+			return errors.New("registry auth realm must be a valid https URL")
+		}
+		if ip := net.ParseIP(realmURL.Hostname()); ip != nil && isBlockedMetadataIP(ip) {
+			return errors.New("registry auth realm targets a blocked link-local or metadata address")
+		}
+		v2Hostname := v2Host
+		if h, _, splitErr := net.SplitHostPort(v2Host); splitErr == nil {
+			v2Hostname = h
+		}
+		sameRealmHost := strings.EqualFold(realmURL.Hostname(), v2Hostname)
+		allowInsecureRealm := auth.IsInsecure && sameRealmHost
+		validScheme := realmURL.Scheme == "https" || (allowInsecureRealm && realmURL.Scheme == "http")
+		if !validScheme {
+			if allowInsecureRealm {
 				return errors.New("registry auth realm must be a valid http or https URL")
 			}
 			return errors.New("registry auth realm must be a valid https URL")
@@ -402,7 +564,11 @@ func testRegistryAuthWithClient(ctx context.Context, client *http.Client, auth R
 		tokenReq.Header.Set("User-Agent", "lane")
 		tokenReq.SetBasicAuth(auth.Username, auth.Password)
 
-		tokenResp, err := client.Do(tokenReq)
+		realmClient := strictClient
+		if allowInsecureRealm {
+			realmClient = client
+		}
+		tokenResp, err := realmClient.Do(tokenReq)
 		if err != nil {
 			return fmt.Errorf("token service unreachable: %w", err)
 		}
@@ -430,8 +596,8 @@ func testRegistryAuthWithClient(ctx context.Context, client *http.Client, auth R
 		if bearer == "" {
 			bearer = tok.AccessToken
 		}
-		if bearer == "" {
-			return errors.New("registry returned empty auth token")
+		if bearer == "" || strings.ContainsAny(bearer, "\r\n") {
+			return errors.New("registry returned invalid auth token")
 		}
 
 		verifyReq, err := http.NewRequestWithContext(ctx, http.MethodGet, v2URL, nil)

@@ -300,10 +300,19 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 		t.Fatalf("expected Bearer OCI v2 bad password to fail cleanly, got %+v", testRes)
 	}
 
-	// Delete docker.io entry.
+	// Delete docker.io entry, and add an unrelated global registry that MUST NOT be dispatched
+	// to a project whose manifest only references scr.abcde.sh.
 	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), nil, cookie, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /registries = %d", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries", map[string]string{
+		"server":   "unused.private.example",
+		"username": "unused-user",
+		"password": "unused-super-secret",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /registries unused = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Create local target & project, trigger release, and verify decrypted registry injection + log redaction.

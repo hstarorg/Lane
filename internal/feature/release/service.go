@@ -385,8 +385,9 @@ func (s *Service) runRelease(
 		K8sNamespace: rel.SnapshotK8sNamespace,
 		EnvVars:      rel.SnapshotEnvVars,
 		Secrets:      secrets,
-		Registries:   registries,
 	}
+	// Only dispatch registry credentials whose host is actually referenced by this release's manifest.
+	req.Registries = provider.FilterRegistriesForRelease(req, registries)
 
 	var execImpl provider.Executor
 	if targetRow.Mode == db.TargetModeLocal {

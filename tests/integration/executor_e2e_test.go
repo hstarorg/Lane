@@ -677,7 +677,7 @@ spec:
 		t.Fatalf("read kubectl stdin capture: %v", err)
 	}
 	for _, want := range []string{
-		provider.K8sRegistrySecretName,
+		provider.K8sProjectRegistrySecretName(projName),
 		"custom-pull-secret",
 		"kubernetes.io/dockerconfigjson",
 		"lane.io/project: " + projName,

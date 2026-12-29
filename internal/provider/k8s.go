@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -157,17 +158,6 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 		}
 		if err := e.ensureNamespace(ctx, ns, redact, logLine); err != nil {
 			return err
-		}
-		if len(req.Registries) > 0 {
-			secretJSON, err := BuildK8sDockerConfigSecretJSON(ns, req.Registries)
-			if err != nil {
-				return fmt.Errorf("build registry secret: %w", err)
-			}
-			logLine(fmt.Sprintf("[apply] syncing %d registry credential(s) to secret %s in namespace %s...", len(req.Registries), K8sRegistrySecretName, ns))
-			if err := e.runKubectl(ctx, string(secretJSON), redact, logLine,
-				"apply", "--server-side", "--field-manager="+k8sFieldManager, "--force-conflicts", "-n", ns, "-f", "-"); err != nil {
-				return fmt.Errorf("sync registry secret: %w", err)
-			}
 		}
 		logLine(fmt.Sprintf("[apply] applying %d resource(s) to namespace %s...", bundle.ResourceCount, ns))
 		if err := e.runKubectl(ctx, bundle.ManifestYAML, redact, logLine,
@@ -575,10 +565,11 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 
 		userDefined[kindLower+"/"+name] = struct{}{}
 
+		regSecretName := K8sProjectRegistrySecretName(req.ProjectName)
 		if podSpec := podSpecForResource(doc, kindLower, req.ProjectName, configHash); podSpec != nil {
 			collectImages(podSpec, imageSet)
 			if len(req.Registries) > 0 {
-				ensureImagePullSecret(podSpec, K8sRegistrySecretName)
+				ensureImagePullSecret(podSpec, regSecretName)
 			}
 		}
 
@@ -622,6 +613,33 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 				"stringData": sdata,
 			})
 			hasEnvSecret = true
+		}
+	}
+
+	if len(req.Registries) > 0 {
+		regSecretName := K8sProjectRegistrySecretName(req.ProjectName)
+		if _, exists := userDefined["secret/"+regSecretName]; !exists {
+			cfgJSON, err := BuildDockerConfigJSON(nil, req.Registries)
+			if err != nil {
+				return preparedK8sBundle{}, fmt.Errorf("build registry secret: %w", err)
+			}
+			docs = append(docs, map[string]any{
+				"apiVersion": "v1",
+				"kind":       "Secret",
+				"type":       "kubernetes.io/dockerconfigjson",
+				"metadata": map[string]any{
+					"name":      regSecretName,
+					"namespace": ns,
+					"labels": map[string]any{
+						k8sLabelProject:    req.ProjectName,
+						k8sLabelReleaseSeq: seqStr,
+						k8sLabelManagedBy:  "lane",
+					},
+				},
+				"data": map[string]any{
+					".dockerconfigjson": base64.StdEncoding.EncodeToString(cfgJSON),
+				},
+			})
 		}
 	}
 
