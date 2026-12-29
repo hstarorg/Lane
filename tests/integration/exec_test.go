@@ -191,6 +191,18 @@ func TestContainerWebSocketExecLocalAndRemoteAgent(t *testing.T) {
 		t.Fatalf("unauth exec status = %d, want 401", resp.StatusCode)
 	}
 
+	// Unknown project returns 404 before WS upgrade.
+	reqMissing, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/projects/no-such-project/exec?service=app&shell=sh", nil)
+	reqMissing.AddCookie(cookie)
+	resp, err = http.DefaultClient.Do(reqMissing)
+	if err != nil {
+		t.Fatalf("missing project GET exec: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing project exec status = %d, want 404", resp.StatusCode)
+	}
+
 	// Disallowed shell returns 400 before WS upgrade.
 	reqBad, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/projects/"+localProj.Project.Name+"/exec?service=app&shell=python", nil)
 	reqBad.AddCookie(cookie)
@@ -369,5 +381,40 @@ func TestContainerWebSocketExecLocalAndRemoteAgent(t *testing.T) {
 	defer cancelKick()
 	if _, _, err := rConn.Read(readAfterKickCtx); err == nil {
 		t.Fatalf("expected remote exec WebSocket to close immediately after session logout")
+	}
+
+	// Session natural expiration (ExpiresAt deadline) MUST also terminate an active exec WebSocket.
+	loginRec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "password-123",
+	}, nil, nil)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("re-login = %d", loginRec.Code)
+	}
+	shortCookie := findCookie(loginRec.Result().Cookies(), auth.SessionCookieName)
+	if _, err := database.NewUpdate().
+		Model((*db.Session)(nil)).
+		Set("expires_at = ?", time.Now().UTC().Add(200*time.Millisecond)).
+		Where("1 = 1").
+		Exec(ctx); err != nil {
+		t.Fatalf("shorten session expires_at: %v", err)
+	}
+	expCtx, expCancel := context.WithTimeout(ctx, 3*time.Second)
+	defer expCancel()
+	expConn, _, err := websocket.Dial(expCtx, wsBase+"/api/v1/projects/"+localProj.Project.Name+"/exec?service=app&shell=sh", &websocket.DialOptions{
+		HTTPHeader: http.Header{
+			"Cookie": []string{shortCookie.String()},
+			"Origin": []string{ts.URL},
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial short-lived exec ws: %v", err)
+	}
+	defer func() { _ = expConn.CloseNow() }()
+	if _, raw, err := expConn.Read(expCtx); err != nil || !strings.Contains(string(raw), "PROMPT$") {
+		t.Fatalf("short-lived initial prompt = (%q, %v)", string(raw), err)
+	}
+	if _, _, err := expConn.Read(expCtx); err == nil {
+		t.Fatalf("expected active exec WebSocket to close automatically when session expires")
 	}
 }

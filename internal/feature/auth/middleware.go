@@ -27,7 +27,9 @@ func RequireAuth(svc *Service) echo.MiddlewareFunc {
 			if err != nil {
 				return err
 			}
-			reqCtx, cancel := context.WithCancel(c.Request().Context())
+			// Bind both explicit revocation and natural session expiry to the request context so
+			// long-lived SSE / WebSocket streams terminate automatically when a session expires or is kicked.
+			reqCtx, cancel := context.WithDeadline(c.Request().Context(), session.ExpiresAt)
 			untrack, ok := svc.TrackRequest(session.TokenHash, cancel)
 			if !ok {
 				cancel()
