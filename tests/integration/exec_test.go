@@ -385,7 +385,7 @@ func TestContainerWebSocketExecLocalAndRemoteAgent(t *testing.T) {
 
 	// Session natural expiration (ExpiresAt deadline) MUST also terminate an active exec WebSocket.
 	loginRec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
-		"username": "owner",
+		"username": "admin",
 		"password": "password-123",
 	}, nil, nil)
 	if loginRec.Code != http.StatusOK {
