@@ -212,6 +212,24 @@ metadata:
 		}
 	}
 
+	// Rejects top-level items list wrappers even when kind does not end in List.
+	_, err = prepareK8sManifests(ReleaseRequest{
+		ProjectName: "demo",
+		Seq:         1,
+		ManifestYAML: `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sneaky
+items:
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+`,
+	})
+	if err == nil || !strings.Contains(err.Error(), "items") {
+		t.Fatalf("expected top-level items rejection, got %v", err)
+	}
+
 	// Rejects newly covered cluster-scoped kinds such as ValidatingAdmissionPolicy.
 	_, err = prepareK8sManifests(ReleaseRequest{
 		ProjectName: "demo",

@@ -188,8 +188,12 @@ func TestServerDevModeAndSQLitePersistence(t *testing.T) {
 		t.Fatalf("expected journal_mode=wal, got %q (err=%v)", journalMode, err)
 	}
 	info, err := os.Stat(filepath.Dir(dbFile))
-	if err != nil || info.Mode().Perm()&0o007 != 0 {
-		t.Fatalf("expected restricted dir perms, got %v (err=%v)", info, err)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("expected 0700 dir perms, got %v (err=%v)", info, err)
+	}
+	fileInfo, err := os.Stat(dbFile)
+	if err != nil || fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 sqlite file perms, got %v (err=%v)", fileInfo, err)
 	}
 
 	migrations := fstest.MapFS{

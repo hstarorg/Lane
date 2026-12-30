@@ -398,6 +398,11 @@ func (e *K8sExecutor) StreamLogs(ctx context.Context, req LogRequest, onLine fun
 	if err := ValidateLogSince(req.Since); err != nil {
 		return err
 	}
+	if svc := strings.TrimSpace(req.Service); svc != "" {
+		if err := verifyK8sPodOwner(ctx, normalizeK8sNamespace(req.K8sNamespace), svc, req.ProjectName); err != nil {
+			return err
+		}
+	}
 	args := buildK8sLogArgs(req)
 	err := runStreamingCmd(ctx, "", nil, "", req.Secrets, onLine, "kubectl", args...)
 	if ctx.Err() != nil {
@@ -442,6 +447,24 @@ func (e *K8sExecutor) runKubectl(ctx context.Context, stdin string, secrets map[
 	return runStreamingCmd(ctx, "", nil, stdin, secrets, onLog, "kubectl", args...)
 }
 
+func verifyK8sPodOwner(ctx context.Context, ns, podName, projectName string) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ownerOut, err := newChildCommand(
+		checkCtx,
+		"kubectl", "get", "pod", podName,
+		"-n", ns,
+		"-o", "jsonpath={.metadata.labels['lane\\.io/project']}",
+	).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("verify pod %s: %s (%w)", podName, strings.TrimSpace(string(ownerOut)), err)
+	}
+	if strings.TrimSpace(string(ownerOut)) != projectName {
+		return fmt.Errorf("pod %s does not belong to project %s", podName, projectName)
+	}
+	return nil
+}
+
 func (e *K8sExecutor) OpenExec(ctx context.Context, req ExecRequest) (ExecSession, error) {
 	valid, err := ValidateExecRequest(req)
 	if err != nil {
@@ -450,19 +473,8 @@ func (e *K8sExecutor) OpenExec(ctx context.Context, req ExecRequest) (ExecSessio
 	ns := normalizeK8sNamespace(valid.K8sNamespace)
 
 	// Verify the target pod belongs to this project before opening an interactive shell.
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	ownerOut, err := newChildCommand(
-		checkCtx,
-		"kubectl", "get", "pod", valid.Service,
-		"-n", ns,
-		"-o", "jsonpath={.metadata.labels['lane\\.io/project']}",
-	).CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("verify pod %s: %s (%w)", valid.Service, strings.TrimSpace(string(ownerOut)), err)
-	}
-	if strings.TrimSpace(string(ownerOut)) != valid.ProjectName {
-		return nil, fmt.Errorf("pod %s does not belong to project %s", valid.Service, valid.ProjectName)
+	if err := verifyK8sPodOwner(ctx, ns, valid.Service, valid.ProjectName); err != nil {
+		return nil, err
 	}
 
 	args := []string{"exec", "-i", "-t", "-n", ns, valid.Service}
@@ -543,6 +555,9 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 		kindLower := strings.ToLower(kind)
 		if kindLower == "list" || strings.HasSuffix(kindLower, "list") {
 			return preparedK8sBundle{}, fmt.Errorf("resource kind %q is not allowed; declare resources as separate YAML documents", kind)
+		}
+		if _, hasItems := doc["items"]; hasItems {
+			return preparedK8sBundle{}, errors.New("list resources with top-level items are not allowed; declare resources as separate YAML documents")
 		}
 		if _, blocked := clusterScopedK8sKinds[kindLower]; blocked {
 			return preparedK8sBundle{}, fmt.Errorf("cluster-scoped resource kind %q is not allowed in project manifests", kind)

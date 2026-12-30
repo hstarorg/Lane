@@ -42,10 +42,11 @@ func Open(ctx context.Context, dsn string) (*bun.DB, error) {
 }
 
 func openSQLite(ctx context.Context, rawDSN string, migrations fs.FS) (*bun.DB, error) {
+	var cleanPath string
 	if rawDSN != ":memory:" && !strings.Contains(rawDSN, "mode=memory") {
-		cleanPath := strings.TrimPrefix(strings.SplitN(rawDSN, "?", 2)[0], "file:")
+		cleanPath = strings.TrimPrefix(strings.SplitN(rawDSN, "?", 2)[0], "file:")
 		if dir := filepath.Dir(cleanPath); dir != "." && dir != "" {
-			if err := os.MkdirAll(dir, 0o750); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("create sqlite dir: %w", err)
 			}
 		}
@@ -71,6 +72,11 @@ func openSQLite(ctx context.Context, rawDSN string, migrations fs.FS) (*bun.DB, 
 	if err := Migrate(ctx, sqldb, "sqlite3", migrations); err != nil {
 		_ = sqldb.Close()
 		return nil, err
+	}
+	if cleanPath != "" {
+		_ = os.Chmod(cleanPath, 0o600)
+		_ = os.Chmod(cleanPath+"-wal", 0o600)
+		_ = os.Chmod(cleanPath+"-shm", 0o600)
 	}
 	return bun.NewDB(sqldb, sqlitedialect.New()), nil
 }
