@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -317,11 +318,37 @@ func RenderTemplateVars(input string, vars map[string]string) string {
 }
 
 func RedactSecrets(text string, secrets map[string]string) string {
-	out := text
-	for _, v := range secrets {
-		if len(v) >= 2 {
-			out = strings.ReplaceAll(out, v, "***")
+	if text == "" || len(secrets) == 0 {
+		return text
+	}
+	seen := make(map[string]struct{}, len(secrets))
+	needles := make([]string, 0, len(secrets))
+	add := func(s string, minLen int) {
+		if len(s) < minLen {
+			return
 		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		needles = append(needles, s)
+	}
+	for _, v := range secrets {
+		add(v, 2)
+		if strings.ContainsAny(v, "\r\n") {
+			for _, line := range strings.Split(v, "\n") {
+				line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+				add(line, 4)
+			}
+		}
+	}
+	// Replace longest secrets first so a shorter substring secret cannot break redaction of a longer one.
+	sort.Slice(needles, func(i, j int) bool {
+		return len(needles[i]) > len(needles[j])
+	})
+	out := text
+	for _, n := range needles {
+		out = strings.ReplaceAll(out, n, "***")
 	}
 	return out
 }
@@ -343,6 +370,46 @@ func newChildCommand(ctx context.Context, name string, args ...string) *exec.Cmd
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = sanitizedChildEnv(os.Environ(), nil)
 	return cmd
+}
+
+const maxStreamingLogLineBytes = 512 * 1024
+
+func readStreamingLines(r io.Reader, onLine func(string)) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var buf bytes.Buffer
+	truncated := false
+	emit := func() {
+		if onLine != nil {
+			line := strings.TrimSuffix(buf.String(), "\r")
+			if truncated {
+				line += " ...[truncated]"
+			}
+			onLine(line)
+		}
+		buf.Reset()
+		truncated = false
+	}
+	for {
+		chunk, isPrefix, err := br.ReadLine()
+		if len(chunk) > 0 && !truncated {
+			remain := maxStreamingLogLineBytes - buf.Len()
+			if len(chunk) > remain {
+				buf.Write(chunk[:remain])
+				truncated = true
+			} else {
+				buf.Write(chunk)
+			}
+		}
+		if err != nil {
+			if buf.Len() > 0 || truncated {
+				emit()
+			}
+			return
+		}
+		if !isPrefix {
+			emit()
+		}
+	}
 }
 
 func runStreamingCmd(
@@ -379,16 +446,14 @@ func runStreamingCmd(
 	var logMu sync.Mutex
 	stream := func(r io.Reader) {
 		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for sc.Scan() {
+		readStreamingLines(r, func(raw string) {
 			if onLog != nil {
-				line := RedactSecrets(sc.Text(), secrets)
+				line := RedactSecrets(raw, secrets)
 				logMu.Lock()
 				onLog(line)
 				logMu.Unlock()
 			}
-		}
+		})
 	}
 	wg.Add(2)
 	go stream(stdout)

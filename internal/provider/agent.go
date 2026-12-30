@@ -341,7 +341,7 @@ func newAgentRunner(ctx context.Context, cfg AgentConfig, stopRun context.Cancel
 		logSem:      make(chan struct{}, maxConcurrentAgentLogStreams),
 		execSem:     make(chan struct{}, maxConcurrentAgentExecs),
 		activeCmds:  make(map[string]context.CancelFunc),
-		activeExecs: make(map[string]ExecSession),
+		activeExecs: make(map[string]*activeExecSession),
 		stopRun:     stopRun,
 	}, closeClient, nil
 }
@@ -372,7 +372,7 @@ type agentRunner struct {
 	wg          sync.WaitGroup
 	mu          sync.Mutex
 	activeCmds  map[string]context.CancelFunc
-	activeExecs map[string]ExecSession
+	activeExecs map[string]*activeExecSession
 	authErr     error
 	stopRun    context.CancelFunc
 }
@@ -485,6 +485,74 @@ func (a *agentRunner) pollOnce(ctx context.Context) (*wireCommand, int, error) {
 	}
 }
 
+type execInputItem struct {
+	cols uint16
+	rows uint16
+	data []byte
+}
+
+type activeExecSession struct {
+	sess    ExecSession
+	cancel  context.CancelFunc
+	inCh    chan execInputItem
+	closeMu sync.Mutex
+	closed  bool
+}
+
+func newActiveExecSession(sess ExecSession, cancel context.CancelFunc) *activeExecSession {
+	e := &activeExecSession{
+		sess:   sess,
+		cancel: cancel,
+		inCh:   make(chan execInputItem, 64),
+	}
+	go func() {
+		for item := range e.inCh {
+			if item.cols > 0 && item.rows > 0 {
+				_ = e.sess.Resize(item.cols, item.rows)
+			}
+			if len(item.data) > 0 {
+				if _, err := e.sess.Write(item.data); err != nil {
+					e.Close()
+					return
+				}
+			}
+		}
+	}()
+	return e
+}
+
+func (e *activeExecSession) Enqueue(item execInputItem) {
+	e.closeMu.Lock()
+	if e.closed {
+		e.closeMu.Unlock()
+		return
+	}
+	select {
+	case e.inCh <- item:
+		e.closeMu.Unlock()
+	default:
+		// Stalled PTY consumer filled the bounded queue; terminate only this exec session
+		// so the main agent poll loop is never blocked.
+		e.closed = true
+		close(e.inCh)
+		e.closeMu.Unlock()
+		if e.cancel != nil {
+			e.cancel()
+		}
+		_ = e.sess.Close()
+	}
+}
+
+func (e *activeExecSession) Close() {
+	e.closeMu.Lock()
+	if !e.closed {
+		e.closed = true
+		close(e.inCh)
+	}
+	e.closeMu.Unlock()
+	_ = e.sess.Close()
+}
+
 func (a *agentRunner) handleCancelCommand(cmd wireCommand) {
 	var payload CancelCommandPayload
 	if err := json.Unmarshal(cmd.Payload, &payload); err != nil || payload.CommandID == "" {
@@ -495,7 +563,7 @@ func (a *agentRunner) handleCancelCommand(cmd wireCommand) {
 	execSess := a.activeExecs[payload.CommandID]
 	a.mu.Unlock()
 	if execSess != nil {
-		_ = execSess.Close()
+		execSess.Close()
 	}
 	if cancel != nil {
 		cancel()
@@ -508,19 +576,26 @@ func (a *agentRunner) handleExecInputCommand(cmd wireCommand) {
 		return
 	}
 	a.mu.Lock()
-	sess := a.activeExecs[payload.CommandID]
+	active := a.activeExecs[payload.CommandID]
 	a.mu.Unlock()
-	if sess == nil {
+	if active == nil {
 		return
 	}
-	if payload.Cols > 0 && payload.Rows > 0 {
-		_ = sess.Resize(payload.Cols, payload.Rows)
-	}
+	var raw []byte
 	if payload.DataB64 != "" {
-		if raw, err := base64.StdEncoding.DecodeString(payload.DataB64); err == nil && len(raw) > 0 {
-			_, _ = sess.Write(raw)
+		decoded, err := base64.StdEncoding.DecodeString(payload.DataB64)
+		if err == nil && len(decoded) > 0 {
+			raw = decoded
 		}
 	}
+	if len(raw) == 0 && (payload.Cols == 0 || payload.Rows == 0) {
+		return
+	}
+	active.Enqueue(execInputItem{
+		cols: payload.Cols,
+		rows: payload.Rows,
+		data: raw,
+	})
 }
 
 func (a *agentRunner) dispatchCommand(runCtx context.Context, cmd wireCommand) {
@@ -733,11 +808,12 @@ func (a *agentRunner) executeCommand(parentCtx, cmdCtx context.Context, cancelCm
 			})
 			return
 		}
+		activeExec := newActiveExecSession(sess, cancelCmd)
 		a.mu.Lock()
-		a.activeExecs[cmd.ID] = sess
+		a.activeExecs[cmd.ID] = activeExec
 		a.mu.Unlock()
 		defer func() {
-			_ = sess.Close()
+			activeExec.Close()
 			a.mu.Lock()
 			delete(a.activeExecs, cmd.ID)
 			a.mu.Unlock()

@@ -203,3 +203,102 @@ func TestRemoteExecSessionCoalescesRapidWritesAndResizes(t *testing.T) {
 		t.Fatalf("expected no extra queued commands, got %+v", extra)
 	}
 }
+
+type blockingWriteExecSession struct {
+	closed chan struct{}
+}
+
+func (b *blockingWriteExecSession) Read([]byte) (int, error) {
+	<-b.closed
+	return 0, context.Canceled
+}
+
+func (b *blockingWriteExecSession) Write([]byte) (int, error) {
+	<-b.closed
+	return 0, context.Canceled
+}
+
+func (b *blockingWriteExecSession) Resize(uint16, uint16) error { return nil }
+func (b *blockingWriteExecSession) Wait() error                 { return nil }
+func (b *blockingWriteExecSession) Close() error {
+	select {
+	case <-b.closed:
+	default:
+		close(b.closed)
+	}
+	return nil
+}
+
+func TestActiveExecSessionDoesNotBlockOnStalledPTY(t *testing.T) {
+	stalled := &blockingWriteExecSession{closed: make(chan struct{})}
+	canceled := make(chan struct{}, 1)
+	active := newActiveExecSession(stalled, func() {
+		select {
+		case canceled <- struct{}{}:
+		default:
+		}
+	})
+	defer active.Close()
+
+	// Enqueue more items than the 64-slot buffer while Write is permanently blocked;
+	// Enqueue MUST return immediately without deadlocking and close the stalled session.
+	done := make(chan struct{})
+	go func() {
+		for range 80 {
+			active.Enqueue(execInputItem{data: []byte("x")})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Enqueue blocked on stalled PTY Write")
+	}
+	select {
+	case <-stalled.closed:
+	case <-time.After(time.Second):
+		t.Fatal("expected stalled PTY session to be closed on overflow")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("expected exec cancel callback to fire on overflow")
+	}
+}
+
+func TestReadStreamingLinesDrainsOversizedLine(t *testing.T) {
+	big := strings.Repeat("A", maxStreamingLogLineBytes+128*1024)
+	input := big + "\nafter-big-line\n"
+	var lines []string
+	readStreamingLines(strings.NewReader(input), func(line string) {
+		lines = append(lines, line)
+	})
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d", len(lines))
+	}
+	if !strings.HasSuffix(lines[0], " ...[truncated]") || len(lines[0]) > maxStreamingLogLineBytes+32 {
+		t.Fatalf("unexpected truncated oversized line len=%d", len(lines[0]))
+	}
+	if lines[1] != "after-big-line" {
+		t.Fatalf("line after oversized line = %q, want after-big-line", lines[1])
+	}
+}
+
+func TestRedactSecretsLongestFirstAndMultiLine(t *testing.T) {
+	pem := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\nSecondSecretLineOfPrivateKeyData1234\n-----END PRIVATE KEY-----"
+	secrets := map[string]string{
+		"SHORT": "ab",
+		"LONG":  "ab-super-secret-value",
+		"PEM":   pem,
+	}
+
+	got := RedactSecrets("token=ab-super-secret-value", secrets)
+	if got != "token=***" {
+		t.Fatalf("longest-first redaction failed: got %q, want %q", got, "token=***")
+	}
+
+	lineGot := RedactSecrets("leaked line: MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw and SecondSecretLineOfPrivateKeyData1234", secrets)
+	if strings.Contains(lineGot, "MIIEvQIBADAN") || strings.Contains(lineGot, "SecondSecretLine") {
+		t.Fatalf("multi-line PEM secret leaked on line-by-line log: %q", lineGot)
+	}
+}
