@@ -265,6 +265,17 @@ func (s *Service) Login(ctx context.Context, username, password, prevToken strin
 
 	var rotatedPrev *revokedSessionRef
 	err = s.db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		// CAS guard: reject issuing a session if password was changed while Argon2id verified the old password.
+		stillMatches, err := tx.NewSelect().
+			Model((*db.User)(nil)).
+			Where("id = ? AND password_hash = ?", user.ID, user.PasswordHash).
+			Exists(ctx)
+		if err != nil {
+			return fmt.Errorf("verify password version: %w", err)
+		}
+		if !stillMatches {
+			return errs.Unauthorized("invalid username or password")
+		}
 		if prevToken != "" {
 			prevHash := hashToken(prevToken)
 			var prev db.Session
@@ -438,6 +449,9 @@ func (s *Service) RevokeOtherSessions(ctx context.Context, userID, keepSessionID
 }
 
 func (s *Service) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword string) error {
+	if currentPassword == "" || len(currentPassword) > maxPasswordLen {
+		return errs.BadRequest("current password is incorrect")
+	}
 	if err := validatePassword(newPassword); err != nil {
 		return err
 	}
@@ -469,12 +483,16 @@ func (s *Service) ChangePassword(ctx context.Context, userID int64, currentPassw
 	var revokedSessions []db.Session
 	now := time.Now().UTC()
 	err = s.db.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewUpdate().
+		res, err := tx.NewUpdate().
 			Model((*db.User)(nil)).
 			Set("password_hash = ?, updated_at = ?", newHash, now).
-			Where("id = ?", userID).
-			Exec(ctx); err != nil {
+			Where("id = ? AND password_hash = ?", userID, user.PasswordHash).
+			Exec(ctx)
+		if err != nil {
 			return fmt.Errorf("update password: %w", err)
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return errs.Conflict("password was changed concurrently, please retry")
 		}
 		if err := tx.NewSelect().
 			Model(&revokedSessions).

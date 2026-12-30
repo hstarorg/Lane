@@ -175,6 +175,36 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 		t.Fatalf("PATCH /registries = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Changing server or escalating is_insecure without re-entering password MUST be rejected with 400
+	// so stored credentials cannot be redirected to a different host or downgraded to plaintext HTTP.
+	rec = doJSON(srv, http.MethodPatch, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), map[string]any{
+		"server":   "evil.registry.example",
+		"password": "",
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH server without password = %d, want 400", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPatch, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), map[string]any{
+		"is_insecure": true,
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH escalate is_insecure without password = %d, want 400", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]any{
+		"id":     dhResp.Registry.ID,
+		"server": "evil.registry.example",
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /registries/test redirected server without password = %d, want 400", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]any{
+		"id":          dhResp.Registry.ID,
+		"is_insecure": true,
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /registries/test escalated is_insecure without password = %d, want 400", rec.Code)
+	}
+
 	// Verify GET /api/v1/registries lists both created credentials without exposing passwords.
 	rec = doJSON(srv, http.MethodGet, "/api/v1/registries", nil, cookie, nil)
 	if rec.Code != http.StatusOK {

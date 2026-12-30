@@ -299,7 +299,15 @@ func TestAuthSessionsKickAndChangePassword(t *testing.T) {
 		t.Fatalf("c1 should remain 200, got %d", rec.Code)
 	}
 
-	// Change password rejects wrong current password, then revokes all sessions on success.
+	// Change password rejects wrong or oversized current password, then revokes all sessions on success.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/password", map[string]string{
+		"current_password": string(bytes.Repeat([]byte("a"), 200)),
+		"new_password":     "password-2",
+	}, c1, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized current password = %d, want 400", rec.Code)
+	}
+
 	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/password", map[string]string{
 		"current_password": "wrong",
 		"new_password":     "password-2",

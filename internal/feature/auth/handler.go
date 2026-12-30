@@ -86,7 +86,7 @@ func RegisterRoutes(api *echo.Group, svc *Service) {
 	prot.GET("/sessions", handleListSessions(svc))
 	prot.DELETE("/sessions", handleRevokeOtherSessions(svc))
 	prot.DELETE("/sessions/:id", handleRevokeSession(svc))
-	prot.POST("/password", handleChangePassword(svc))
+	prot.POST("/password", handleChangePassword(svc), rateLimit)
 }
 
 func handleStatus(svc *Service) echo.HandlerFunc {
@@ -157,9 +157,9 @@ func handleLogin(svc *Service) echo.HandlerFunc {
 		if err != nil {
 			slog.Warn("login failed",
 				"event", "auth.login_failed",
-				"username", req.Username,
+				"username", truncateLogField(req.Username, 64),
 				"ip", c.RealIP(),
-				"ua", c.Request().UserAgent(),
+				"ua", truncateLogField(c.Request().UserAgent(), 256),
 			)
 			return err
 		}
@@ -313,6 +313,13 @@ func setSessionCookie(c *echo.Context, token string, expiresAt time.Time) {
 		Secure:   c.Scheme() == "https",
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+func truncateLogField(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return s[:maxBytes] + "..."
 }
 
 func clearSessionCookie(c *echo.Context) {
