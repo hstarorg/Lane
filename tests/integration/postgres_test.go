@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/hstarorg/lane/internal/crypto"
@@ -114,6 +116,46 @@ func resolvePostgresDSN(t *testing.T) string {
 	}
 	t.Fatalf("pglite-server did not listen on %s in time:\n%s", addr, logs.String())
 	return ""
+}
+
+func TestPostgresSingleOwnerMigrationRetry(t *testing.T) {
+	conn, err := sql.Open("pgx", resolvePostgresDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := conn.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	schema := fmt.Sprintf("lane_retry_%d", time.Now().UnixNano())
+	exec("CREATE SCHEMA " + schema)
+	defer exec("DROP SCHEMA " + schema + " CASCADE")
+	exec("SET search_path TO " + schema)
+	exec("CREATE TABLE users (id bigint PRIMARY KEY)")
+	exec("INSERT INTO users VALUES (1), (2)")
+
+	const name = "00007_single_owner_guard.sql"
+	data, err := os.ReadFile(filepath.Join("..", "..", "internal", "db", "migrations", "postgres", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrations := fstest.MapFS{name: {Data: data}}
+	for attempt := 1; attempt <= 2; attempt++ {
+		if err := db.Migrate(t.Context(), conn, "postgres", migrations); err == nil {
+			t.Fatalf("attempt %d accepted duplicate owners", attempt)
+		}
+	}
+	exec("DELETE FROM users WHERE id = 2")
+	if err := db.Migrate(t.Context(), conn, "postgres", migrations); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(t.Context(), "INSERT INTO users VALUES (2)"); err == nil {
+		t.Fatal("retry did not restore the single-owner guard")
+	}
 }
 
 // TestPostgresMigrationsAndCoreCRUD verifies PostgreSQL migrations, JSONB columns,
