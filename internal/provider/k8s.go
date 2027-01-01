@@ -19,13 +19,13 @@ import (
 )
 
 const (
-	k8sFieldManager       = "lane"
-	k8sRolloutTimeout     = "120s"
-	k8sManagedResources   = "deployment,statefulset,daemonset,service,ingress,configmap,secret,cronjob,job,horizontalpodautoscaler,networkpolicy"
-	k8sLabelProject       = "lane.io/project"
-	k8sLabelReleaseSeq    = "lane.io/release-seq"
-	k8sLabelManagedBy     = "lane.io/managed-by"
-	k8sAnnotationCfgHash  = "lane.io/config-hash"
+	k8sFieldManager      = "lane"
+	k8sRolloutTimeout    = "120s"
+	k8sManagedResources  = "deployment,statefulset,daemonset,service,ingress,configmap,secret,cronjob,job,horizontalpodautoscaler,networkpolicy,pod,serviceaccount,role,rolebinding,replicaset,replicationcontroller,poddisruptionbudget"
+	k8sLabelProject      = "lane.io/project"
+	k8sLabelReleaseSeq   = "lane.io/release-seq"
+	k8sLabelManagedBy    = "lane.io/managed-by"
+	k8sAnnotationCfgHash = "lane.io/config-hash"
 )
 
 var clusterScopedK8sKinds = map[string]struct{}{
@@ -166,7 +166,7 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 		}
 
 		// Prune stale managed resources removed from manifest_yaml (explicitly excluding PVCs).
-		pruneSelector := fmt.Sprintf("%s=%s,%s!=%d", k8sLabelProject, req.ProjectName, k8sLabelReleaseSeq, req.Seq)
+		pruneSelector := fmt.Sprintf("%s,%s!=%d", managedSelector(req.ProjectName), k8sLabelReleaseSeq, req.Seq)
 		logLine("[apply] pruning removed resources matching " + pruneSelector + "...")
 		return e.runKubectl(ctx, "", redact, logLine,
 			"delete", k8sManagedResources, "-n", ns, "-l", pruneSelector, "--ignore-not-found=true")
@@ -178,11 +178,14 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 		}
 		for _, wl := range bundle.Workloads {
 			target := wl.Kind + "/" + wl.Name
-			logLine("[verify] waiting for rollout of " + target + "...")
-			if err := e.runKubectl(ctx, "", redact, logLine,
-				"rollout", "status", target, "-n", ns, "--timeout="+k8sRolloutTimeout); err != nil {
+			logLine("[verify] waiting for " + target + "...")
+			args := []string{"rollout", "status", target, "-n", ns, "--timeout=" + k8sRolloutTimeout}
+			if wl.Kind == "pod" {
+				args[0], args[1] = "wait", "--for=condition=Ready"
+			}
+			if err := e.runKubectl(ctx, "", redact, logLine, args...); err != nil {
 				e.dumpVerifyDiagnostics(ctx, ns, req.ProjectName, redact, logLine)
-				return fmt.Errorf("rollout %s failed: %w", target, err)
+				return fmt.Errorf("verify %s failed: %w", target, err)
 			}
 		}
 		logLine("[verify] checking pods in namespace " + ns + "...")
@@ -215,6 +218,11 @@ func (e *K8sExecutor) dumpVerifyDiagnostics(ctx context.Context, ns, projectName
 		"logs", "-n", ns, "-l", k8sLabelProject+"="+projectName, "--tail=30", "--all-containers=true", "--ignore-errors=true")
 }
 
+// Controller-created pods carry the project label but must not be pruned directly.
+func managedSelector(project string) string {
+	return k8sLabelProject + "=" + project + "," + k8sLabelManagedBy + "=lane," + k8sLabelReleaseSeq
+}
+
 func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 	if err := ValidateProjectName(req.ProjectName); err != nil {
 		return err
@@ -234,24 +242,25 @@ func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 		return nil
 
 	case ActionStop:
+		// Suspend any project CronJobs so scheduled jobs do not fire while stopped.
+		cjOut, err := newChildCommand(ctx, "kubectl", "get", "cronjob", "-n", ns, "-l", selector, "-o", "name").Output()
+		if err != nil {
+			return fmt.Errorf("kubectl list cronjobs: %w", err)
+		}
 		out, err := newChildCommand(ctx, "kubectl", "scale", "deployment,statefulset", "--replicas=0", "-n", ns, "-l", selector).CombinedOutput()
 		if err != nil && !strings.Contains(strings.ToLower(string(out)), "no objects passed") {
 			return fmt.Errorf("kubectl stop scale: %s (%w)", strings.TrimSpace(string(out)), err)
 		}
-		// Suspend any project CronJobs so scheduled jobs do not fire while stopped.
-		cjOut, err := newChildCommand(ctx, "kubectl", "get", "cronjob", "-n", ns, "-l", selector, "-o", "name").CombinedOutput()
-		if err == nil {
-			for _, name := range strings.Fields(string(cjOut)) {
-				if pOut, pErr := newChildCommand(ctx, "kubectl", "patch", name, "-n", ns, "--type=merge", "-p", `{"spec":{"suspend":true}}`).CombinedOutput(); pErr != nil {
-					return fmt.Errorf("kubectl suspend %s: %s (%w)", name, strings.TrimSpace(string(pOut)), pErr)
-				}
+		for _, name := range strings.Fields(string(cjOut)) {
+			if pOut, pErr := newChildCommand(ctx, "kubectl", "patch", name, "-n", ns, "--type=merge", "-p", `{"spec":{"suspend":true}}`).CombinedOutput(); pErr != nil {
+				return fmt.Errorf("kubectl suspend %s: %s (%w)", name, strings.TrimSpace(string(pOut)), pErr)
 			}
 		}
 		return nil
 
 	case ActionDown:
 		// Explicitly exclude PersistentVolumeClaims to preserve user data.
-		args := []string{"delete", k8sManagedResources, "-n", ns, "-l", selector, "--ignore-not-found=true"}
+		args := []string{"delete", k8sManagedResources, "-n", ns, "-l", managedSelector(req.ProjectName), "--ignore-not-found=true"}
 		out, err := newChildCommand(ctx, "kubectl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
@@ -589,7 +598,7 @@ func prepareK8sManifests(req ReleaseRequest) (preparedK8sBundle, error) {
 		}
 
 		switch kindLower {
-		case "deployment", "statefulset", "daemonset":
+		case "deployment", "statefulset", "daemonset", "pod":
 			workloads = append(workloads, k8sWorkloadRef{Kind: kindLower, Name: name})
 		}
 

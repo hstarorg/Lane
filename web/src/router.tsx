@@ -4,23 +4,17 @@ import {
   protectedLoader,
   setupLoader,
 } from "@/features/auth/loaders"
-import { AppLayout } from "@/routes/_layout"
 import { RouteErrorBoundary } from "@/routes/error"
 import { IndexRoute } from "@/routes/index"
 import { LoginRoute } from "@/routes/login"
 import { NotFoundRoute } from "@/routes/not-found"
-import { ProjectsLayoutRoute } from "@/routes/projects/_layout"
-import { ProjectDetailRoute } from "@/routes/projects/detail"
-import { ProjectsIndexRoute } from "@/routes/projects/index"
-import { SettingsRoute } from "@/routes/settings"
 import { SetupRoute } from "@/routes/setup"
-import { TargetsRoute } from "@/routes/targets"
 
 export const router = createBrowserRouter([
   {
     path: "/",
     loader: protectedLoader,
-    Component: AppLayout,
+    lazy: { Component: async () => (await import("@/routes/_layout")).AppLayout },
     ErrorBoundary: RouteErrorBoundary,
     children: [
       {
@@ -29,25 +23,25 @@ export const router = createBrowserRouter([
       },
       {
         path: "projects",
-        Component: ProjectsLayoutRoute,
+        lazy: { Component: async () => (await import("@/routes/projects/_layout")).ProjectsLayoutRoute },
         children: [
           {
             index: true,
-            Component: ProjectsIndexRoute,
+            lazy: { Component: async () => (await import("@/routes/projects/index")).ProjectsIndexRoute },
           },
           {
             path: ":name",
-            Component: ProjectDetailRoute,
+            lazy: { Component: async () => (await import("@/routes/projects/detail")).ProjectDetailRoute },
           },
         ],
       },
       {
         path: "targets",
-        Component: TargetsRoute,
+        lazy: { Component: async () => (await import("@/routes/targets")).TargetsRoute },
       },
       {
         path: "settings",
-        Component: SettingsRoute,
+        lazy: { Component: async () => (await import("@/routes/settings")).SettingsRoute },
       },
     ],
   },

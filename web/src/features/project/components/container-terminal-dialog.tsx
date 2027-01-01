@@ -67,11 +67,14 @@ export default function ContainerTerminalDialog({
   // Callback ref state ensures effect runs once DialogPortal mounts the terminal container.
   const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null)
 
-  useEffect(() => {
-    if (!service || !hostEl) return
-
+  function reconnect() {
     setConnState("connecting")
     setErrorMsg(null)
+    setSessionNonce((n) => n + 1)
+  }
+
+  useEffect(() => {
+    if (!service || !hostEl) return
 
     const term = new Terminal({
       cursorBlink: true,
@@ -255,6 +258,7 @@ export default function ContainerTerminalDialog({
               onValueChange={(v) => {
                 if (v === "auto" || v === "bash" || v === "sh") {
                   setShell(v)
+                  if (v !== shell) reconnect()
                 }
               }}
             >
@@ -280,7 +284,7 @@ export default function ContainerTerminalDialog({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setSessionNonce((n) => n + 1)}
+              onClick={reconnect}
               className="h-7 px-2 text-xs text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
             >
               <RefreshCw className="size-3" />

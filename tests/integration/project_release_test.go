@@ -381,6 +381,23 @@ func TestCreateProjectWithoutTarget(t *testing.T) {
 	if projResp.Project.TargetID == nil || *projResp.Project.TargetID != k8sTarget.ID {
 		t.Fatalf("expected target_id=%d, got %v", k8sTarget.ID, projResp.Project.TargetID)
 	}
+
+	execStub.servicesOverride = &[]provider.ServiceRuntime{}
+	rel, err := releaseSvc.Create(ctx, projectID, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitForReleaseTerminal(t, srv, cookie, rel.ID); got.Status != db.ReleaseStatusSucceeded {
+		t.Fatal(got.Status)
+	}
+	snap, err := projectSvc.InspectRuntime(ctx, projectID)
+	if err != nil || snap.State != db.ProjectStateRunning || snap.CurrentReleaseID == nil || *snap.CurrentReleaseID != rel.ID {
+		t.Fatalf("zero pods lost the active deployment: %+v, %v", snap, err)
+	}
+	if _, err := projectSvc.RunAction(ctx, projectID, provider.ActionDown); err != nil {
+		t.Fatal(err)
+	}
+
 }
 
 func TestRuntimeTargetResolutionAndStateReconciliation(t *testing.T) {
@@ -571,6 +588,28 @@ func TestRuntimeTargetResolutionAndStateReconciliation(t *testing.T) {
 	if projResp.Project.State != db.ProjectStateInactive || projResp.Project.CurrentReleaseID != nil {
 		t.Fatalf("expected persisted inactive project, got %+v", projResp.Project)
 	}
+
+	// A missing deployment target must not redirect actions to the configured target.
+	if _, err := database.ExecContext(ctx, "UPDATE projects SET current_release_id = ?, state = 'running' WHERE name = ?", relResp.Release.ID, projectID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(ctx, "UPDATE targets SET deleted_at = ? WHERE id = ?", now, localTarget.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doJSON(srv, http.MethodPost, "/api/v1/projects/"+projectID+"/actions/down", nil, cookie, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing deployed target = %d %s, want 404", rec.Code, rec.Body.String())
+	}
+
+}
+
+type snapshotRecorder struct {
+	*httptest.ResponseRecorder
+	onSnapshot func()
+}
+
+func (r *snapshotRecorder) Flush() {
+	r.ResponseRecorder.Flush()
+	r.onSnapshot()
 }
 
 type controllableReleaseExecutor struct {
@@ -743,6 +782,10 @@ func TestLiveReleaseSSECancelKickAndRecovery(t *testing.T) {
 		t.Fatalf("timed out waiting for release #1 to enter apply step")
 	}
 
+	if rec := doJSON(srv, http.MethodDelete, "/api/v1/projects/STREAM-APP", nil, cookie1, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("delete during first deploy = %d, want 409", rec.Code)
+	}
+
 	cookie2, session2ID := loginSession()
 	sse2Ctx, cancelSSE2 := context.WithTimeout(ctx, 4*time.Second)
 	defer cancelSSE2()
@@ -896,7 +939,6 @@ func TestLiveReleaseSSECancelKickAndRecovery(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatalf("live SSE #2 did not receive snapshot")
 	}
-	time.Sleep(30 * time.Millisecond)
 	close(execCtrl.applyGate)
 
 	select {
@@ -928,6 +970,50 @@ func TestLiveReleaseSSECancelKickAndRecovery(t *testing.T) {
 	decodeJSON(t, rec, &recentResp)
 	if len(recentResp.Releases) != 1 || recentResp.Releases[0].Seq != 1 {
 		t.Fatalf("expected keyset pagination to return seq 1, got %+v", recentResp.Releases)
+	}
+
+	for _, path := range []string{"/api/v1/releases", "/api/v1/projects/stream-app/releases"} {
+		rec = doJSON(srv, http.MethodGet, path+"?summary=1", nil, cookie1, nil)
+		decodeJSON(t, rec, &recentResp)
+		items := recentResp.Releases
+		if len(items) != 2 || len(items[0].Steps) != 0 || items[0].SnapshotManifest == "" || items[1].SnapshotManifest != "" {
+			t.Fatalf("unexpected summary for %s: %s", path, rec.Body.String())
+		}
+	}
+
+	// Force a final transaction rollback after the executor has completed.
+	if _, err := database.ExecContext(ctx, "CREATE TRIGGER reject_state BEFORE UPDATE ON projects BEGIN SELECT RAISE(ABORT, 'write failed'); END"); err != nil {
+		t.Fatal(err)
+	}
+	execCtrl.resetApply()
+	failed, err := releaseSvc.Create(ctx, "stream-app", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Finish while the first snapshot is flushing, before the handler starts reading events.
+	events, stop := logStream.Subscribe(failed.ID, 1)
+	defer stop()
+	streamCtx, cancelStream := context.WithTimeout(ctx, 3*time.Second)
+	defer cancelStream()
+	req := httptest.NewRequestWithContext(streamCtx, http.MethodGet, fmt.Sprintf("/api/v1/releases/%d/stream", failed.ID), nil)
+	req.AddCookie(cookie1)
+	writer := &snapshotRecorder{httptest.NewRecorder(), sync.OnceFunc(func() {
+		for range 100 {
+			logStream.Publish(failed.ID, release.StreamEvent{Type: "log", ReleaseID: failed.ID, LogLine: "burst"})
+		}
+		close(execCtrl.applyGate)
+		for range events {
+		}
+	})}
+	srv.ServeHTTP(writer, req)
+	stored, err := releaseSvc.GetByID(ctx, failed.ID)
+	body := writer.Body.String()
+	if err != nil || stored.Status != db.ReleaseStatusFailed || !strings.Contains(body, "event: done") ||
+		!strings.Contains(body, `"status":"failed"`) {
+		t.Fatalf("rollback: SSE=%s, stored=%s, err=%v", body, stored.Status, err)
+	}
+	if _, err := database.ExecContext(ctx, "DROP TRIGGER reject_state"); err != nil {
+		t.Fatal(err)
 	}
 
 	// 4. Project HTTP SSE /logs/stream delivers ready + log and terminates immediately on session kick.

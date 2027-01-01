@@ -161,6 +161,7 @@ JSON
         exit 0
         ;;
       cronjob)
+        [ "${FAKE_FAIL_LIST:-}" != 1 ] || exit 1
         echo "cronjob.batch/nightly"
         exit 0
         ;;
@@ -192,6 +193,10 @@ JSON
   delete)
     echo "No resources found"
     exit 0
+    ;;
+  wait)
+    echo "timed out waiting for condition" >&2
+    exit 1
     ;;
   rollout)
     if [ "${2:-}" = "status" ]; then
@@ -751,5 +756,36 @@ spec:
 	cmdLog, _ = os.ReadFile(fake.kubectlCmdLog)
 	if !strings.Contains(string(cmdLog), "get events -n demo-ns") {
 		t.Fatalf("expected dumpVerifyDiagnostics to fetch events, kubectl log:\n%s", string(cmdLog))
+	}
+}
+
+func TestK8sStandalonePodAndCronJobErrors(t *testing.T) {
+	fake := installFakeRuntimeCLIs(t)
+	exec := provider.NewK8sExecutor()
+	req := provider.ReleaseRequest{ProjectName: "demo", K8sNamespace: "default", Seq: 3,
+		ManifestYAML: "apiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec: {containers: [{name: web, image: nginx}]}"}
+	if err := exec.RunStep(t.Context(), req, "apply", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.RunStep(t.Context(), req, "verify", nil); err == nil {
+		t.Fatal("standalone pod readiness timeout was ignored")
+	}
+	t.Setenv("FAKE_FAIL_LIST", "1")
+	action := provider.ActionRequest{ProjectName: "demo", K8sNamespace: "default", Action: provider.ActionStop}
+	if err := exec.RunAction(t.Context(), action); err == nil {
+		t.Fatal("cronjob lookup failure was ignored")
+	}
+	action.Action = provider.ActionDown
+	if err := exec.RunAction(t.Context(), action); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(fake.kubectlCmdLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"wait --for=condition=Ready pod/web", "pod,serviceaccount,role,rolebinding", "lane.io/managed-by=lane,lane.io/release-seq,lane.io/release-seq!=3"} {
+		if !strings.Contains(string(log), want) || strings.Contains(string(log), "persistentvolumeclaim") {
+			t.Fatalf("unexpected kubectl operations, want %s: %s", want, log)
+		}
 	}
 }

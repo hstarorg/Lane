@@ -115,26 +115,27 @@ type Executor interface {
 	StreamLogs(ctx context.Context, req LogRequest, onLine func(line string)) error
 }
 
-// ProjectLocker prevents concurrent releases or runtime actions on the same project.
+// ProjectLocker prevents concurrent releases, runtime actions or deletion on the same project.
 type ProjectLocker struct {
 	mu     sync.Mutex
-	locked map[int64]struct{}
+	locked map[string]struct{}
 }
 
 func NewProjectLocker() *ProjectLocker {
-	return &ProjectLocker{locked: make(map[int64]struct{})}
+	return &ProjectLocker{locked: make(map[string]struct{})}
 }
 
-func (l *ProjectLocker) TryLock(projectID int64) (func(), bool) {
+func (l *ProjectLocker) TryLock(name string) (func(), bool) {
+	name = strings.ToLower(strings.TrimSpace(name))
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, busy := l.locked[projectID]; busy {
+	if _, busy := l.locked[name]; busy {
 		return nil, false
 	}
-	l.locked[projectID] = struct{}{}
+	l.locked[name] = struct{}{}
 	return func() {
 		l.mu.Lock()
-		delete(l.locked, projectID)
+		delete(l.locked, name)
 		l.mu.Unlock()
 	}, true
 }

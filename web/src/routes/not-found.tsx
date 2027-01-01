@@ -1,6 +1,6 @@
 import { Link } from "react-router"
 import { useTranslation } from "react-i18next"
-import { buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 
 export function NotFoundRoute() {
   const { t } = useTranslation()
@@ -15,12 +15,9 @@ export function NotFoundRoute() {
         </p>
       </div>
       <div>
-        <Link
-          to="/"
-          className={buttonVariants({ variant: "outline", size: "sm" })}
-        >
+        <Button nativeButton={false} render={<Link to="/" />} variant="outline" size="sm">
           {t("errors.backToHome")}
-        </Link>
+        </Button>
       </div>
     </main>
   )

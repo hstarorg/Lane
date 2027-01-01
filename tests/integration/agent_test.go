@@ -199,6 +199,19 @@ func TestRemoteAgentEndToEndReleaseActionsAndGuards(t *testing.T) {
 		}
 	}
 
+	// Editing the next destination must not detach the active deployment.
+	next, _, err := targetSvc.Create(ctx, "next-docker", db.TargetTypeDockerCompose, ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projectSvc.Update(ctx, "remote-wiki", project.UpdateInput{TargetID: &next.ID}); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/targets/%d", dockerTargetResp.Target.ID), nil, cookie, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("delete deployed target = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+
 	// 5. Execute runtime actions (restart -> stop -> down) over remote agent.
 	for _, tc := range []struct {
 		action string

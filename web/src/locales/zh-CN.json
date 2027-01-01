@@ -203,7 +203,7 @@
     "workDirectory": "工作目录",
     "assignedProjects": "已绑定项目",
     "noAssignedProjects": "暂无项目绑定到此节点。",
-    "reassignHint": "删除此节点前，请先将以上项目迁移到其他节点。",
+    "reassignHint": "删除此节点前，请先释放仍在此处的部署，并将绑定的项目改到其他节点。",
     "copiedProjectId": "已复制 {{name}}",
     "clickToCopy": "点击复制 {{name}}",
     "renameTitle": "重命名节点",

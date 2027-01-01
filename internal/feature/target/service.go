@@ -255,24 +255,23 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 		return errs.Forbidden("built-in local targets cannot be deleted")
 	}
 
-	hasProjects, err := s.db.NewSelect().
-		Model((*db.Project)(nil)).
-		Where("target_id = ? AND deleted_at IS NULL", id).
-		Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("check target projects: %w", err)
-	}
-	if hasProjects {
-		return errs.Conflict("cannot delete target while active projects are assigned to it")
-	}
-
 	now := time.Now().UTC()
-	if _, err := s.db.NewUpdate().
+	res, err := s.db.NewUpdate().
 		Model((*db.Target)(nil)).
 		Set("deleted_at = ?, updated_at = ?, token_hash = '', token_encrypted = ''", now, now).
 		Where("id = ? AND deleted_at IS NULL", id).
-		Exec(ctx); err != nil {
+		Where("NOT EXISTS (SELECT 1 FROM projects WHERE deleted_at IS NULL AND target_id = ?)", id).
+		Where(`NOT EXISTS (SELECT 1 FROM releases r JOIN projects p ON p.id = r.project_id
+			WHERE r.target_id = ? AND p.deleted_at IS NULL
+			AND (r.id = p.current_release_id OR r.status IN (?, ?)))`, id, db.ReleaseStatusPending, db.ReleaseStatusRunning).
+		Exec(ctx)
+	if err != nil {
 		return fmt.Errorf("soft delete target: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errs.Conflict("cannot delete target while active projects or releases use it")
 	}
 	s.hub.RevokeTarget(id)
 	return nil

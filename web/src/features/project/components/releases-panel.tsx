@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import {
   Ban,
   Check,
@@ -12,6 +12,7 @@ import { cn } from "cn"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { copyToClipboard } from "@/lib/utils"
+import { getReleaseApi } from "../api"
 import { formatDuration, formatRelativeTime } from "../format"
 import type { Release, StepStatus, TargetType } from "../types"
 import { ReleaseStatusBadge } from "./state-badge"
@@ -118,11 +119,29 @@ export function ReleasesPanel({
   )
   const [copiedStepKey, setCopiedStepKey] = useState<string | null>(null)
 
-  const activeEntry = useMemo(
-    () =>
-      releases.find((r) => r.id === selectedId) ?? releases[0] ?? undefined,
-    [releases, selectedId],
-  )
+  const selected = releases.find((r) => r.id === selectedId) ?? releases[0]
+  const [detail, setDetail] = useState<Release>()
+  const [failure, setFailure] = useState<{ id: number; message: string }>()
+  const detailId = selected && !selected.steps.length &&
+    selected.status !== "pending" && selected.status !== "running"
+    ? selected.id : undefined
+  const activeEntry = detail && detail.id === detailId ? detail : selected
+
+  useEffect(() => {
+    if (detailId === undefined) return
+    const controller = new AbortController()
+    getReleaseApi(detailId, controller.signal)
+      .then((release) => {
+        if (!controller.signal.aborted) {
+          setDetail(release)
+          setFailure(undefined)
+        }
+      })
+      .catch((err: Error) => {
+        if (!controller.signal.aborted) setFailure({ id: detailId, message: err.message })
+      })
+    return () => controller.abort()
+  }, [detailId])
 
   function stepStatusLabel(status: StepStatus): string | null {
     switch (status) {
@@ -267,6 +286,7 @@ export function ReleasesPanel({
                 type="button"
                 variant="outline"
                 size="sm"
+                disabled={!activeEntry.steps.length}
                 onClick={() => onLoadSnapshot(activeEntry)}
               >
                 <RotateCcw className="size-3.5" />
@@ -276,6 +296,11 @@ export function ReleasesPanel({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            {!activeEntry.steps.length && (
+              failure && failure.id === detailId
+                ? <p role="alert" className="text-sm text-destructive">{failure.message}</p>
+                : <p role="status" className="text-sm text-muted-foreground">{t("common.loading")}</p>
+            )}
             <ol className="max-w-4xl">
               {activeEntry.steps.map((step, index) => {
                 const isLast = index === activeEntry.steps.length - 1

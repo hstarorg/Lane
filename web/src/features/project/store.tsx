@@ -40,6 +40,8 @@ import type {
   TargetSummary,
 } from "./types"
 
+const MAX_STEP_LOG_CHARS = 2 * 1024 * 1024
+
 interface StreamEventPayload {
   type: "step" | "log" | "done"
   release_id: number
@@ -54,7 +56,14 @@ interface StreamEventPayload {
 function mergeReleases(existing: Release[], incoming: Release[]): Release[] {
   const map = new Map<number, Release>()
   for (const r of existing) map.set(r.id, r)
-  for (const r of incoming) map.set(r.id, r)
+  for (const r of incoming) {
+    const current = map.get(r.id)
+    if (current && (r.status === "pending" || r.status === "running")) {
+      // A late summary must not erase the live stream or reopen a finished release.
+      if (!r.steps.length || (current.status !== "running" && current.status !== "pending")) continue
+    }
+    map.set(r.id, r)
+  }
   return Array.from(map.values()).sort(
     (a, b) =>
       new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
@@ -109,7 +118,12 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
             return p
           }
           changed = true
-          return { ...p, state, current_release_id: currentReleaseId }
+          return {
+            ...p,
+            state,
+            current_release_id: currentReleaseId,
+            current_target_id: currentReleaseId === null ? null : p.current_target_id,
+          }
         })
         return changed ? next : prev
       })
@@ -170,6 +184,7 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
           setReleases((prev) => mergeReleases(prev, [snap]))
           if (snap.status !== "pending" && snap.status !== "running") {
             closeStream()
+            void refresh()
           }
         } catch {
           // Ignore malformed event payloads.
@@ -215,9 +230,9 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
                   s.step_order === data.step_order
                     ? {
                         ...s,
-                        log_text: s.log_text
+                        log_text: (s.log_text
                           ? `${s.log_text}\n${data.log_line}`
-                          : data.log_line!,
+                          : data.log_line!).slice(-MAX_STEP_LOG_CHARS),
                       }
                     : s,
                 ),
@@ -229,8 +244,23 @@ export function ProjectStoreProvider({ children }: { children: ReactNode }) {
         }
       })
 
-      es.addEventListener("done", () => {
+      es.addEventListener("done", (ev) => {
         closeStream()
+        try {
+          const { status, error_message } = JSON.parse(
+            (ev as MessageEvent<string>).data,
+          ) as StreamEventPayload
+          // A long-running release can fall outside the latest 30 returned by refresh.
+          if (status) {
+            setReleases((prev) =>
+              prev.map((r) => r.id === releaseId
+                ? { ...r, status, error_message: error_message ?? "", steps: [] }
+                : r),
+            )
+          }
+        } catch {
+          // Refresh from storage if the event was malformed.
+        }
         void refresh()
       })
 

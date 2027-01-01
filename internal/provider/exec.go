@@ -19,15 +19,15 @@ import (
 )
 
 const (
-	defaultExecCols    uint16 = 80
-	defaultExecRows    uint16 = 24
-	minExecCols        uint16 = 20
-	maxExecCols        uint16 = 400
-	minExecRows        uint16 = 5
-	maxExecRows        uint16 = 150
-	maxExecInputChunk       = 32 << 10
-	remoteExecBufLimit      = 256
-	execInputCoalesceWindow = 20 * time.Millisecond
+	defaultExecCols         uint16 = 80
+	defaultExecRows         uint16 = 24
+	minExecCols             uint16 = 20
+	maxExecCols             uint16 = 400
+	minExecRows             uint16 = 5
+	maxExecRows             uint16 = 150
+	maxExecInputChunk              = 32 << 10
+	remoteExecBufLimit             = 256
+	execInputCoalesceWindow        = 20 * time.Millisecond
 )
 
 type ExecRequest struct {

@@ -532,12 +532,12 @@ func writeTempFile(dir, pattern string, data []byte) (string, error) {
 const managedFilesManifest = ".lane-files.json"
 
 var reservedComposeFiles = map[string]struct{}{
-	"compose.yaml":         {},
-	"compose.yml":          {},
-	"docker-compose.yaml":  {},
-	"docker-compose.yml":   {},
-	".env":                 {},
-	managedFilesManifest:   {},
+	"compose.yaml":        {},
+	"compose.yml":         {},
+	"docker-compose.yaml": {},
+	"docker-compose.yml":  {},
+	".env":                {},
+	managedFilesManifest:  {},
 }
 
 func validateProjectFilePath(raw string) (string, error) {

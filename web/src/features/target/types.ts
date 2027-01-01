@@ -56,6 +56,7 @@ export interface TargetProjectRef {
   display_name: string
   state: "inactive" | "running" | "unhealthy" | "stopped"
   target_id: number | null
+  current_target_id: number | null
   k8s_namespace: string
 }
 

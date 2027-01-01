@@ -27,20 +27,20 @@ import (
 var version = "dev"
 
 type Config struct {
-	ShowVersion   bool
-	Addr          string
-	Env           string
-	LogLevel      string
+	ShowVersion    bool
+	Addr           string
+	Env            string
+	LogLevel       string
 	DB             string
 	TrustedProxies string
 	Agent          bool
-	AgentCheck    bool
-	AgentToken    string
-	AgentServer   string
-	AgentWorkDir  string
-	AgentHostname string
-	AgentCACert   string
-	AgentInsecure bool
+	AgentCheck     bool
+	AgentToken     string
+	AgentServer    string
+	AgentWorkDir   string
+	AgentHostname  string
+	AgentCACert    string
+	AgentInsecure  bool
 }
 
 func LoadConfig(args []string) (Config, error) {

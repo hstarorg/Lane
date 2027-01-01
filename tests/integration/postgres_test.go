@@ -292,7 +292,7 @@ func TestPostgresMigrationsAndCoreCRUD(t *testing.T) {
 	}
 
 	// Verify empty releases list on PG and RecoverOrphaned on PG.
-	if rec := doJSON(srv, http.MethodGet, fmt.Sprintf("/api/v1/releases?project_id=%d", createdProj.Project.ID), nil, cookie, nil); rec.Code != http.StatusOK {
+	if rec := doJSON(srv, http.MethodGet, "/api/v1/releases?summary=1", nil, cookie, nil); rec.Code != http.StatusOK {
 		t.Fatalf("list releases on postgres = %d %s", rec.Code, rec.Body.String())
 	}
 	if err := releaseSvc.RecoverOrphaned(ctx); err != nil {

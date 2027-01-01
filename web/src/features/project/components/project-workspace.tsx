@@ -30,7 +30,7 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -49,20 +49,20 @@ import {
   type ServiceRuntime,
 } from "../types"
 import { EnvSecretsPanel, type EnvRow } from "./env-secrets-panel"
-import { ManifestEditor } from "./manifest-editor"
+import { useProjectRuntime } from "../use-project-runtime"
 import { ReleasesPanel } from "./releases-panel"
 import {
   ALL_SERVICES,
   ServiceStatusStrip,
   WorkspaceTerminal,
-  useProjectRuntime,
 } from "./runtime-panel"
+import { ProjectStateBadge } from "./state-badge"
+import { TargetSelect } from "./target-select"
 
+const ManifestEditor = lazy(() => import("./manifest-editor"))
 const ContainerTerminalDialog = lazy(
   () => import("./container-terminal-dialog"),
 )
-import { ProjectStateBadge } from "./state-badge"
-import { TargetSelect } from "./target-select"
 
 function envRecordToRows(env: Record<string, string>): EnvRow[] {
   return Object.entries(env).map(([key, value], idx) => ({
@@ -721,13 +721,15 @@ export function ProjectWorkspace({ project }: { project: Project }) {
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-muted/45 dark:bg-sidebar/60">
           <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto p-3.5 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)] lg:overflow-hidden">
             <div className="min-h-[340px] min-w-0 overflow-hidden lg:min-h-0">
-              <ManifestEditor
-                projectName={project.name}
-                targetType={project.target_type}
-                value={manifest}
-                onChange={setManifest}
-                dirty={manifest !== project.manifest_yaml}
-              />
+              <Suspense fallback={<span role="status">{t("common.loading")}</span>}>
+                <ManifestEditor
+                  projectName={project.name}
+                  targetType={project.target_type}
+                  value={manifest}
+                  onChange={setManifest}
+                  dirty={manifest !== project.manifest_yaml}
+                />
+              </Suspense>
             </div>
 
             <div className="min-h-[280px] min-w-0 overflow-hidden lg:min-h-0">
@@ -900,15 +902,17 @@ export function ProjectWorkspace({ project }: { project: Project }) {
               {t("projects.workspace.deleteProject")}
             </h3>
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {project.state === "inactive"
-                ? t("projects.workspace.deleteHintInactive")
-                : t("projects.workspace.deleteHintActive")}
+              {isDeploying
+                ? t("projects.workspace.deploying")
+                : project.state === "inactive"
+                  ? t("projects.workspace.deleteHintInactive")
+                  : t("projects.workspace.deleteHintActive")}
             </p>
             <Button
               type="button"
               variant="destructive"
               size="sm"
-              disabled={busy || project.state !== "inactive"}
+              disabled={busy || isDeploying || project.state !== "inactive"}
               onClick={handleDeleteProject}
             >
               {t("projects.workspace.deleteProject")}
@@ -969,12 +973,9 @@ export function ProjectNotFound({ name }: { name: string }) {
         <span className="font-mono">{name}</span> {t("projects.notFoundAfter")}
       </p>
       <div className="mt-4">
-        <Link
-          to="/projects"
-          className={buttonVariants({ variant: "outline", size: "sm" })}
-        >
+        <Button nativeButton={false} render={<Link to="/projects" />} variant="outline" size="sm">
           {t("projects.backToOverview")}
-        </Link>
+        </Button>
       </div>
     </div>
   )

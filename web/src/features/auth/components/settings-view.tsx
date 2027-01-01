@@ -73,6 +73,7 @@ export function SettingsView({
   const hasRegistries = Boolean(registriesSlot)
   const activeTab = parseTab(searchParams.get("tab"), hasRegistries)
 
+  const [now, setNow] = useState(Date.now)
   const [sessions, setSessions] = useState<SessionItem[]>([])
   const [loadingSessions, setLoadingSessions] = useState(true)
   const [sessionsError, setSessionsError] = useState<string | null>(null)
@@ -91,6 +92,7 @@ export function SettingsView({
     const controller = new AbortController()
     listSessions(controller.signal)
       .then((items) => {
+        setNow(Date.now())
         setSessions(items)
         setSessionsError(null)
       })
@@ -115,7 +117,7 @@ export function SettingsView({
   function formatLastSeen(iso: string): string {
     const diffSec = Math.max(
       0,
-      Math.floor((Date.now() - new Date(iso).getTime()) / 1000),
+      Math.floor((now - new Date(iso).getTime()) / 1000),
     )
     if (diffSec < 60) return t("common.aFewSecondsAgo")
     const mins = Math.floor(diffSec / 60)

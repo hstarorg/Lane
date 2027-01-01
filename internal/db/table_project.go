@@ -30,6 +30,8 @@ type Project struct {
 	EnvVars          map[string]string `bun:"env_vars,type:jsonb,notnull,default:'{}'"`
 	SecretsEncrypted string            `bun:"secrets_encrypted,notnull,default:''"`
 	CurrentReleaseID *int64            `bun:"current_release_id"`
+	CurrentTargetID  *int64            `bun:"current_target_id,scanonly"`
+	CurrentNamespace string            `bun:"current_namespace,scanonly"`
 	CreatedAt        time.Time         `bun:"created_at,notnull"`
 	UpdatedAt        time.Time         `bun:"updated_at,notnull"`
 	DeletedAt        *time.Time        `bun:"deleted_at"`

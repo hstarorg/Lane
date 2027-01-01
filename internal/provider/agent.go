@@ -28,18 +28,18 @@ const (
 	maxConcurrentAgentLogStreams = 8
 	maxConcurrentAgentExecs      = 4
 	maxEventBatchCount           = 32
-	maxEventBatchBytes         = 256 << 10 // 256 KiB per POST /agent/events (below server's 4 MiB BodyLimit)
-	maxEventLineBytes          = 64 << 10  // 64 KiB cap per log line
-	maxCommandPayloadBytes     = 8 << 20   // 8 MiB cap on decoded command response from server
-	eventBufferSize            = 512
-	agentDialTimeout           = 8 * time.Second
-	eventPostTimeout           = 10 * time.Second
-	shutdownDrainTimeout       = 5 * time.Second
-	disconnectTimeout          = 3 * time.Second
-	maxConflictRetries         = 2
-	conflictRetryDelay         = 250 * time.Millisecond
-	probeStartupMaxRetries     = 5
-	probeStartupRetryInterval  = 2 * time.Second
+	maxEventBatchBytes           = 256 << 10 // 256 KiB per POST /agent/events (below server's 4 MiB BodyLimit)
+	maxEventLineBytes            = 64 << 10  // 64 KiB cap per log line
+	maxCommandPayloadBytes       = 8 << 20   // 8 MiB cap on decoded command response from server
+	eventBufferSize              = 512
+	agentDialTimeout             = 8 * time.Second
+	eventPostTimeout             = 10 * time.Second
+	shutdownDrainTimeout         = 5 * time.Second
+	disconnectTimeout            = 3 * time.Second
+	maxConflictRetries           = 2
+	conflictRetryDelay           = 250 * time.Millisecond
+	probeStartupMaxRetries       = 5
+	probeStartupRetryInterval    = 2 * time.Second
 )
 
 type AgentConfig struct {
@@ -374,7 +374,7 @@ type agentRunner struct {
 	activeCmds  map[string]context.CancelFunc
 	activeExecs map[string]*activeExecSession
 	authErr     error
-	stopRun    context.CancelFunc
+	stopRun     context.CancelFunc
 }
 
 func (a *agentRunner) failAuth(err error) {

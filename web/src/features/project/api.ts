@@ -138,7 +138,7 @@ export async function listRecentReleases(
   signal?: AbortSignal,
 ): Promise<Release[]> {
   const res = await apiFetch<{ releases: Release[] }>(
-    `/api/v1/releases?limit=${limit}`,
+    `/api/v1/releases?summary=1&limit=${limit}`,
     { signal },
   )
   return res.releases
@@ -149,10 +149,15 @@ export async function listProjectReleasesApi(
   signal?: AbortSignal,
 ): Promise<Release[]> {
   const res = await apiFetch<{ releases: Release[] }>(
-    `/api/v1/projects/${encodeURIComponent(projectName)}/releases?limit=50`,
+    `/api/v1/projects/${encodeURIComponent(projectName)}/releases?summary=1&limit=50`,
     { signal },
   )
   return res.releases
+}
+
+export async function getReleaseApi(id: number, signal: AbortSignal): Promise<Release> {
+  const res = await apiFetch<{ release: Release }>(`/api/v1/releases/${id}`, { signal })
+  return res.release
 }
 
 export async function createReleaseApi(
