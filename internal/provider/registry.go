@@ -1,7 +1,6 @@
 package provider
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -50,6 +49,9 @@ func RegistryServerFromImage(image string) (string, error) {
 		ref = ref[:at]
 	}
 	first, _, hasSlash := strings.Cut(ref, "/")
+	if first == "" || strings.Contains(first, "$") {
+		return "", errors.New("unresolved registry in image reference")
+	}
 	if !hasSlash || (!strings.ContainsAny(first, ".:") && !strings.EqualFold(first, "localhost")) {
 		return DockerHubRegistryServer, nil
 	}
@@ -62,8 +64,9 @@ func FilterRegistriesForRelease(req ReleaseRequest, all []RegistryAuth) []Regist
 	if len(all) == 0 || strings.TrimSpace(req.ManifestYAML) == "" {
 		return nil
 	}
-	rendered := RenderTemplateVars(req.ManifestYAML, mergedVars(req))
-	referenced := extractReferencedRegistryServers(rendered)
+	vars := mergedVars(req)
+	rendered := RenderTemplateVars(req.ManifestYAML, vars)
+	referenced := extractReferencedRegistryServers(rendered, vars)
 	if len(referenced) == 0 {
 		return nil
 	}
@@ -80,11 +83,11 @@ func FilterRegistriesForRelease(req ReleaseRequest, all []RegistryAuth) []Regist
 	return filtered
 }
 
-func extractReferencedRegistryServers(manifestYAML string) map[string]struct{} {
+func extractReferencedRegistryServers(manifestYAML string, vars map[string]string) map[string]struct{} {
 	servers := make(map[string]struct{})
-	dec := yaml.NewDecoder(bytes.NewReader([]byte(manifestYAML)))
+	dec := yaml.NewDecoder(strings.NewReader(manifestYAML))
 	for {
-		var doc any
+		var doc map[string]any
 		err := dec.Decode(&doc)
 		if errors.Is(err, io.EOF) {
 			break
@@ -92,9 +95,45 @@ func extractReferencedRegistryServers(manifestYAML string) map[string]struct{} {
 		if err != nil {
 			return nil
 		}
-		collectImageRegistriesFromYAML(doc, servers)
+		if services := getMap(doc, "services"); services != nil {
+			for name := range services {
+				image := stringField(getMap(services, name), "image")
+				if srv, err := RegistryServerFromImage(expandComposeImage(image, vars)); err == nil {
+					servers[srv] = struct{}{}
+				}
+			}
+		} else {
+			collectImageRegistriesFromYAML(doc, servers)
+		}
 	}
 	return servers
+}
+
+// Compose interpolates image values from .env after Lane renders the manifest.
+func expandComposeImage(image string, vars map[string]string) string {
+	return os.Expand(image, func(expr string) string {
+		if expr == "$" {
+			return "$"
+		}
+		i := strings.IndexAny(expr, ":-+?")
+		if i < 0 {
+			return vars[expr]
+		}
+		value, set := vars[expr[:i]]
+		op, nonempty := strings.CutPrefix(expr[i:], ":")
+		if nonempty && value == "" {
+			set = false
+		}
+		switch {
+		case strings.HasPrefix(op, "-") && !set:
+			return op[1:]
+		case strings.HasPrefix(op, "+") && set:
+			return op[1:]
+		case strings.HasPrefix(op, "?") && !set:
+			return "$"
+		}
+		return value
+	})
 }
 
 func collectImageRegistriesFromYAML(node any, dst map[string]struct{}) {

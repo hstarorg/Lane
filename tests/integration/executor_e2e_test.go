@@ -356,7 +356,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 		"display_name":  "Fake Compose App",
 		"target_type":   "docker_compose",
 		"target_id":     localDockerID,
-		"manifest_yaml": "services:\n  app:\n    image: ghcr.io/org/app:${TAG:-latest}\n",
+		"manifest_yaml": "services:\n  app:\n    image: $REGISTRY/org/app:${TAG:-latest}\n",
 	}, cookie, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create project = %d %s", rec.Code, rec.Body.String())
@@ -368,7 +368,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 	projName := projResp.Project.Name
 
 	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projName, map[string]any{
-		"env_vars":    map[string]string{"TAG": "v1.2.3"},
+		"env_vars":    map[string]string{"TAG": "v1.2.3", "REGISTRY": "ghcr.io"},
 		"secrets_set": map[string]string{"APP_SECRET": "compose-app-secret-42"},
 	}, cookie, nil)
 	if rec.Code != http.StatusOK {
@@ -395,7 +395,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 
 	// Verify rendered compose.yaml, .env, DOCKER_CONFIG injection, and log redaction.
 	writtenCompose, err := os.ReadFile(filepath.Join(workDir, projName, "compose.yaml"))
-	if err != nil || !strings.Contains(string(writtenCompose), "ghcr.io/org/app:v1.2.3") {
+	if err != nil || !strings.Contains(string(writtenCompose), "$REGISTRY/org/app:v1.2.3") {
 		t.Fatalf("expected rendered compose.yaml, err=%v content=%q", err, string(writtenCompose))
 	}
 	if dotEnv, err := os.ReadFile(filepath.Join(workDir, projName, ".env")); err != nil || !strings.Contains(string(dotEnv), "TAG=v1.2.3") {

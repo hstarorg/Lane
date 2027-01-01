@@ -496,6 +496,28 @@ func TestFilterRegistriesForRelease(t *testing.T) {
 		t.Fatalf("filtered compose registries = %+v, want [scr.abcde.sh, docker hub]", got)
 	}
 
+	for image, want := range map[string]string{
+		"$REG/team/app:v1":                "ghcr.io",
+		"${REG-scr.abcde.sh}/team/app":    "ghcr.io",
+		"${UNSET-scr.abcde.sh}/team/app":  "scr.abcde.sh",
+		"${EMPTY-scr.abcde.sh}/team/app":  "",
+		"${EMPTY:-scr.abcde.sh}/team/app": "scr.abcde.sh",
+		"${REG:?registry required}/app":   "ghcr.io",
+		"$UNSET/team/app":                 "",
+		"$$REG/team/app":                  "",
+	} {
+		got := FilterRegistriesForRelease(ReleaseRequest{
+			ManifestYAML: "services:\n  api:\n    image: " + image + "\n",
+			EnvVars:      map[string]string{"REG": "ghcr.io", "EMPTY": ""},
+		}, all)
+		if want == "" && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 || got[0].Server != want {
+			t.Errorf("image %q: expected only %q, got %v", image, want, got)
+		}
+	}
+
 	// Manifest referencing only ghcr.io receives ONLY ghcr.io (never scr.abcde.sh or docker hub).
 	k8sGot := FilterRegistriesForRelease(ReleaseRequest{
 		ManifestYAML: "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      initContainers:\n        - name: migrate\n          image: ghcr.io/org/migrator@sha256:abcdef\n      containers:\n        - name: app\n          image: ghcr.io/org/app:1.0\n",
