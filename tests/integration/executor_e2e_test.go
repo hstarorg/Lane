@@ -191,6 +191,9 @@ JSON
     exit 0
     ;;
   delete)
+    case ",$2," in
+      *,role,*|*,rolebinding,*) echo "Forbidden: cannot list RBAC resources" >&2; exit 1 ;;
+    esac
     echo "No resources found"
     exit 0
     ;;
@@ -589,7 +592,12 @@ func TestFullStackK8sExecutorAndAgentFlow(t *testing.T) {
 	// Simulate concurrent namespace AlreadyExists race on first apply.
 	t.Setenv("FAKE_KUBECTL_NS_RACE", "1")
 
-	k8sManifest := `apiVersion: apps/v1
+	k8sManifest := `apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: web
+---
+apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web
@@ -698,6 +706,12 @@ spec:
 	if !strings.Contains(string(cmdLog), "create namespace demo-ns") {
 		t.Fatalf("expected auto namespace creation, kubectl log:\n%s", string(cmdLog))
 	}
+	if strings.Contains(string(cmdLog), ",serviceaccount") {
+		t.Fatal("first release requested cleanup permissions for a new ServiceAccount")
+	}
+	if kinds, err := release.K8sCleanupKinds(ctx, database, projResp.Project.ID, targetResp.Target.ID, "other-ns"); err != nil || len(kinds) != 0 {
+		t.Fatalf("cleanup crossed namespace boundary: %v, %v", kinds, err)
+	}
 
 	// 6. Inspect K8s runtime (PodList + ServiceList NodePort parsing) via Agent tunnel.
 	rec = doJSON(srv, http.MethodGet, "/api/v1/projects/"+projName+"/runtime", nil, cookie, nil)
@@ -721,6 +735,15 @@ spec:
 		t.Fatalf("k8s log stream did not redact secret: %s", rec.Body.String())
 	}
 
+	// Down must use the deployed snapshot even if the draft has removed a resource.
+	_, nextManifest, _ := strings.Cut(k8sManifest, "---\n")
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projName, map[string]any{
+		"manifest_yaml": nextManifest,
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit k8s manifest = %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 8. Exercise K8s actions over Agent tunnel: restart, stop (scale + cronjob suspend), down.
 	for _, act := range []string{"restart", "stop", "down"} {
 		rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projName+"/actions/"+act, nil, cookie, nil)
@@ -734,6 +757,7 @@ spec:
 		"scale deployment,statefulset --replicas=0",
 		"patch cronjob.batch/nightly",
 		"delete deployment,statefulset,daemonset",
+		",serviceaccount -n demo-ns",
 	} {
 		if !strings.Contains(string(cmdLog), want) {
 			t.Fatalf("kubectl log missing %q:\n%s", want, string(cmdLog))
@@ -757,6 +781,12 @@ spec:
 	if !strings.Contains(string(cmdLog), "get events -n demo-ns") {
 		t.Fatalf("expected dumpVerifyDiagnostics to fetch events, kubectl log:\n%s", string(cmdLog))
 	}
+	if strings.Count(string(cmdLog), ",serviceaccount -n demo-ns") != 2 {
+		t.Fatalf("expected both down and prune to include the previous ServiceAccount:\n%s", cmdLog)
+	}
+	if kinds, err := release.K8sCleanupKinds(ctx, database, projResp.Project.ID, targetResp.Target.ID, "demo-ns"); err != nil || len(kinds) != 0 {
+		t.Fatalf("successful prune should retire the previous ServiceAccount even if verify failed: %v, %v", kinds, err)
+	}
 }
 
 func TestK8sStandalonePodAndCronJobErrors(t *testing.T) {
@@ -776,6 +806,7 @@ func TestK8sStandalonePodAndCronJobErrors(t *testing.T) {
 		t.Fatal("cronjob lookup failure was ignored")
 	}
 	action.Action = provider.ActionDown
+	action.CleanupKinds = []string{"pod", "persistentvolumeclaim"}
 	if err := exec.RunAction(t.Context(), action); err != nil {
 		t.Fatal(err)
 	}
@@ -783,7 +814,7 @@ func TestK8sStandalonePodAndCronJobErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"wait --for=condition=Ready pod/web", "pod,serviceaccount,role,rolebinding", "lane.io/managed-by=lane,lane.io/release-seq,lane.io/release-seq!=3"} {
+	for _, want := range []string{"wait --for=condition=Ready pod/web", ",pod -n default", "lane.io/managed-by=lane,lane.io/release-seq,lane.io/release-seq!=3"} {
 		if !strings.Contains(string(log), want) || strings.Contains(string(log), "persistentvolumeclaim") {
 			t.Fatalf("unexpected kubectl operations, want %s: %s", want, log)
 		}

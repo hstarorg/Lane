@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -359,6 +361,28 @@ func (s *Service) loadRegistryAuths(ctx context.Context) ([]provider.RegistryAut
 	return out, nil
 }
 
+// K8sCleanupKinds includes partial applies since the last successful prune at this destination.
+func K8sCleanupKinds(ctx context.Context, database *bun.DB, projectID, targetID int64, namespace string) ([]string, error) {
+	applied := database.NewSelect().Model((*db.Release)(nil)).
+		Join("JOIN release_steps rs ON rs.release_id = r.id").
+		Where("r.project_id = ? AND r.target_id = ? AND r.snapshot_k8s_namespace = ?", projectID, targetID, namespace).
+		Where("rs.step_key = 'apply' AND rs.started_at IS NOT NULL")
+	lastSuccess := applied.Clone().ColumnExpr("r.seq").Where("rs.status = ?", db.StepStatusSucceeded).
+		OrderExpr("r.seq DESC").Limit(1)
+	var snapshots []db.Release
+	if err := applied.Column("snapshot_manifest", "snapshot_env_vars").
+		Where("r.seq >= COALESCE((?), 0)", lastSuccess).Scan(ctx, &snapshots); err != nil {
+		return nil, err
+	}
+	kinds := make(map[string]struct{})
+	for _, snapshot := range snapshots {
+		if err := provider.CollectK8sCleanupKinds(snapshot.SnapshotManifest, snapshot.SnapshotEnvVars, kinds); err != nil {
+			return nil, err
+		}
+	}
+	return slices.Sorted(maps.Keys(kinds)), nil
+}
+
 func (s *Service) runRelease(
 	ctx context.Context,
 	unlock func(),
@@ -417,6 +441,15 @@ func (s *Service) runRelease(
 	}
 	// Only dispatch registry credentials whose host is actually referenced by this release's manifest.
 	req.Registries = provider.FilterRegistriesForRelease(req, registries)
+	if req.TargetType == db.TargetTypeKubernetes {
+		kinds, err := K8sCleanupKinds(dbCtx, s.db, rel.ProjectID, rel.TargetID, req.K8sNamespace)
+		if err != nil {
+			slog.Error("load Kubernetes cleanup kinds", "release_id", rel.ID, "err", err)
+			stop(StreamEvent{Status: db.ReleaseStatusFailed, ErrorMessage: "could not load Kubernetes cleanup history"}, "")
+			return
+		}
+		req.CleanupKinds = kinds
+	}
 
 	var execImpl provider.Executor
 	if targetRow.Mode == db.TargetModeLocal {

@@ -15,6 +15,7 @@ import (
 	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/errs"
+	"github.com/hstarorg/lane/internal/feature/release"
 	"github.com/hstarorg/lane/internal/provider"
 	"github.com/uptrace/bun"
 )
@@ -403,6 +404,12 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 		TargetType:   row.TargetType,
 		K8sNamespace: namespace,
 		Action:       action,
+	}
+	if action == provider.ActionDown && row.TargetType == db.TargetTypeKubernetes {
+		req.CleanupKinds, err = release.K8sCleanupKinds(ctx, s.db, row.ID, targetRow.ID, namespace)
+		if err != nil {
+			return ProjectView{}, fmt.Errorf("load Kubernetes cleanup kinds: %w", err)
+		}
 	}
 
 	if targetRow.Mode == db.TargetModeLocal {

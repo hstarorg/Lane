@@ -40,6 +40,7 @@ type ReleaseRequest struct {
 	EnvVars      map[string]string `json:"env_vars"`
 	Secrets      map[string]string `json:"secrets"`
 	Registries   []RegistryAuth    `json:"registries,omitempty"`
+	CleanupKinds []string          `json:"k8s_cleanup_kinds,omitempty"`
 }
 
 type ReleaseStepPayload struct {
@@ -52,6 +53,7 @@ type ActionRequest struct {
 	TargetType   db.TargetType `json:"target_type"`
 	K8sNamespace string        `json:"k8s_namespace"`
 	Action       RuntimeAction `json:"action"`
+	CleanupKinds []string      `json:"k8s_cleanup_kinds,omitempty"`
 }
 
 type LogRequest struct {

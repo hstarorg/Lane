@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ import (
 const (
 	k8sFieldManager      = "lane"
 	k8sRolloutTimeout    = "120s"
-	k8sManagedResources  = "deployment,statefulset,daemonset,service,ingress,configmap,secret,cronjob,job,horizontalpodautoscaler,networkpolicy,pod,serviceaccount,role,rolebinding,replicaset,replicationcontroller,poddisruptionbudget"
+	k8sManagedResources  = "deployment,statefulset,daemonset,service,ingress,configmap,secret,cronjob,job,horizontalpodautoscaler,networkpolicy"
 	k8sLabelProject      = "lane.io/project"
 	k8sLabelReleaseSeq   = "lane.io/release-seq"
 	k8sLabelManagedBy    = "lane.io/managed-by"
@@ -169,7 +170,7 @@ func (e *K8sExecutor) RunStep(ctx context.Context, req ReleaseRequest, stepKey s
 		pruneSelector := fmt.Sprintf("%s,%s!=%d", managedSelector(req.ProjectName), k8sLabelReleaseSeq, req.Seq)
 		logLine("[apply] pruning removed resources matching " + pruneSelector + "...")
 		return e.runKubectl(ctx, "", redact, logLine,
-			"delete", k8sManagedResources, "-n", ns, "-l", pruneSelector, "--ignore-not-found=true")
+			"delete", cleanupResources(req.CleanupKinds), "-n", ns, "-l", pruneSelector, "--ignore-not-found=true")
 
 	case "verify":
 		bundle, err := prepareK8sManifests(req)
@@ -218,6 +219,36 @@ func (e *K8sExecutor) dumpVerifyDiagnostics(ctx context.Context, ns, projectName
 		"logs", "-n", ns, "-l", k8sLabelProject+"="+projectName, "--tail=30", "--all-containers=true", "--ignore-errors=true")
 }
 
+var extraCleanupKinds = []string{"pod", "serviceaccount", "role", "rolebinding", "replicaset", "replicationcontroller", "poddisruptionbudget"}
+
+func CollectK8sCleanupKinds(manifest string, vars map[string]string, kinds map[string]struct{}) error {
+	// Secrets aren't in release snapshots. Keep unresolved placeholders valid in flow-style YAML.
+	rendered := varExprRe.ReplaceAllString(RenderTemplateVars(manifest, vars), "placeholder")
+	dec := yaml.NewDecoder(strings.NewReader(rendered))
+	for {
+		var doc struct{ Kind string }
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return errors.New("cannot read previously applied Kubernetes manifest")
+		}
+		if kind := strings.ToLower(strings.TrimSpace(doc.Kind)); slices.Contains(extraCleanupKinds, kind) {
+			kinds[kind] = struct{}{}
+		}
+	}
+}
+
+// Only request additional list permissions for kinds this project previously applied.
+func cleanupResources(kinds []string) string {
+	resources := k8sManagedResources
+	for _, kind := range extraCleanupKinds {
+		if slices.Contains(kinds, kind) {
+			resources += "," + kind
+		}
+	}
+	return resources
+}
+
 // Controller-created pods carry the project label but must not be pruned directly.
 func managedSelector(project string) string {
 	return k8sLabelProject + "=" + project + "," + k8sLabelManagedBy + "=lane," + k8sLabelReleaseSeq
@@ -260,7 +291,7 @@ func (e *K8sExecutor) RunAction(ctx context.Context, req ActionRequest) error {
 
 	case ActionDown:
 		// Explicitly exclude PersistentVolumeClaims to preserve user data.
-		args := []string{"delete", k8sManagedResources, "-n", ns, "-l", managedSelector(req.ProjectName), "--ignore-not-found=true"}
+		args := []string{"delete", cleanupResources(req.CleanupKinds), "-n", ns, "-l", managedSelector(req.ProjectName), "--ignore-not-found=true"}
 		out, err := newChildCommand(ctx, "kubectl", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("kubectl %s: %s (%w)", req.Action, strings.TrimSpace(string(out)), err)
