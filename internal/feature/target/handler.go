@@ -181,19 +181,24 @@ func handleDelete(svc *Service) echo.HandlerFunc {
 func handleAgentPoll(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		secret := extractBearer(c.Request().Header.Get("Authorization"))
-		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
-		if err != nil {
-			return err
+		if secret == "" {
+			return errs.Unauthorized("agent bearer token required")
 		}
+		// Read the size-limited request body BEFORE authentication so a slow-body request
+		// cannot pre-authenticate before ResetToken/Delete and re-claim the target afterwards.
 		var req pollRequest
 		if err := bindLimitedJSON(c, &req, maxAgentPollBodyBytes, true); err != nil {
+			return err
+		}
+		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
+		if err != nil {
 			return err
 		}
 		if req.Capabilities != nil && !slices.Contains(req.Capabilities, t.TargetType) {
 			return errs.BadRequest(fmt.Sprintf("agent capability mismatch: target %q requires %s", t.Name, t.TargetType))
 		}
 		instanceID := truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen)
-		if err := svc.Hub().Claim(t.ID, instanceID); err != nil {
+		if err := svc.Hub().Claim(t.ID, instanceID, t.TokenHash); err != nil {
 			return err
 		}
 		protoVer := req.ProtocolVersion
@@ -213,7 +218,7 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 				req.AgentInfo.SupportedCommands = supported
 			}
 		}
-		svc.Hub().SetAgentMeta(t.ID, protoVer, supported)
+		svc.Hub().SetAgentMeta(t.ID, t.TokenHash, protoVer, supported)
 		if err := svc.TouchAgent(c.Request().Context(), t, req.AgentInfo); err != nil {
 			return err
 		}
@@ -221,7 +226,7 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 		if req.TimeoutMS > 0 && req.TimeoutMS <= 25_000 {
 			timeout = time.Duration(req.TimeoutMS) * time.Millisecond
 		}
-		cmd, revoked := svc.Hub().Poll(c.Request().Context(), t.ID, timeout)
+		cmd, revoked := svc.Hub().Poll(c.Request().Context(), t.ID, t.TokenHash, timeout)
 		if revoked {
 			return errs.Unauthorized("agent session disconnected")
 		}
@@ -235,21 +240,30 @@ func handleAgentPoll(svc *Service) echo.HandlerFunc {
 func handleAgentEvents(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		secret := extractBearer(c.Request().Header.Get("Authorization"))
+		if secret == "" {
+			return errs.Unauthorized("agent bearer token required")
+		}
+		var req eventsRequest
+		if err := bindLimitedJSON(c, &req, maxAgentEventsBodyBytes, false); err != nil {
+			return err
+		}
 		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
 		if err != nil {
 			return err
 		}
-		svc.Hub().TouchLease(t.ID)
-		var req eventsRequest
-		if err := bindLimitedJSON(c, &req, maxAgentEventsBodyBytes, false); err != nil {
-			return err
+		if !svc.Hub().TouchLease(t.ID, t.TokenHash) {
+			return errs.Unauthorized("agent token revoked")
 		}
 		if len(req.Events) > maxAgentEventsPerBatch {
 			return errs.BadRequest("too many agent events in batch")
 		}
 		canceled := false
 		for _, ev := range req.Events {
-			if svc.Hub().ReportEvent(t.ID, ev) {
+			evCanceled, ok := svc.Hub().ReportEvent(t.ID, t.TokenHash, ev)
+			if !ok {
+				return errs.Unauthorized("agent token revoked")
+			}
+			if evCanceled {
 				canceled = true
 			}
 		}
@@ -260,15 +274,20 @@ func handleAgentEvents(svc *Service) echo.HandlerFunc {
 func handleAgentDisconnect(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		secret := extractBearer(c.Request().Header.Get("Authorization"))
-		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
-		if err != nil {
-			return err
+		if secret == "" {
+			return errs.Unauthorized("agent bearer token required")
 		}
 		var req disconnectRequest
 		if err := bindLimitedJSON(c, &req, maxAgentDisconnectBodyBytes, true); err != nil {
 			return err
 		}
-		svc.Hub().DisconnectInstance(t.ID, truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen))
+		t, err := svc.AuthenticateAgent(c.Request().Context(), secret)
+		if err != nil {
+			return err
+		}
+		if err := svc.Hub().DisconnectInstance(t.ID, truncateString(strings.TrimSpace(req.InstanceID), maxAgentMetaFieldLen), t.TokenHash); err != nil {
+			return err
+		}
 		return c.NoContent(http.StatusNoContent)
 	}
 }

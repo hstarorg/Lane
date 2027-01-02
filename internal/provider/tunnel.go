@@ -39,6 +39,7 @@ type AgentEvent struct {
 
 type agentSession struct {
 	instanceID        string
+	tokenHash         string
 	protocolVersion   int
 	supportedCommands map[string]struct{}
 	expiresAt         time.Time
@@ -59,18 +60,65 @@ const (
 
 // AgentHub coordinates outbound HTTP long-polling agents in memory.
 type AgentHub struct {
-	mu       sync.Mutex
-	sessions map[int64]*agentSession
-	watches  map[string]*commandWatch
-	leaseTTL time.Duration
+	mu             sync.Mutex
+	sessions       map[int64]*agentSession
+	watches        map[string]*commandWatch
+	activeTokens   map[int64]string
+	deletedTargets map[int64]struct{}
+	leaseTTL       time.Duration
 }
 
 func NewAgentHub() *AgentHub {
 	return &AgentHub{
-		sessions: make(map[int64]*agentSession),
-		watches:  make(map[string]*commandWatch),
-		leaseTTL: DefaultLeaseTTL,
+		sessions:       make(map[int64]*agentSession),
+		watches:        make(map[string]*commandWatch),
+		activeTokens:   make(map[int64]string),
+		deletedTargets: make(map[int64]struct{}),
+		leaseTTL:       DefaultLeaseTTL,
 	}
+}
+
+// SetActiveToken records the currently valid token hash for targetID.
+func (h *AgentHub) SetActiveToken(targetID int64, tokenHash string) {
+	if tokenHash == "" {
+		return
+	}
+	h.mu.Lock()
+	delete(h.deletedTargets, targetID)
+	h.activeTokens[targetID] = tokenHash
+	h.mu.Unlock()
+}
+
+// RotateToken atomically switches the active token hash and disconnects any existing session.
+func (h *AgentHub) RotateToken(targetID int64, newTokenHash string) {
+	h.mu.Lock()
+	delete(h.deletedTargets, targetID)
+	if newTokenHash != "" {
+		h.activeTokens[targetID] = newTokenHash
+	}
+	failed := h.disconnectLocked(targetID, "", false)
+	h.mu.Unlock()
+	notifyFailedWatches(failed, "target agent disconnected (token rotated)")
+}
+
+// RevokeTarget atomically marks targetID deleted and disconnects any existing session.
+func (h *AgentHub) RevokeTarget(targetID int64) {
+	h.mu.Lock()
+	h.deletedTargets[targetID] = struct{}{}
+	delete(h.activeTokens, targetID)
+	failed := h.disconnectLocked(targetID, "", false)
+	h.mu.Unlock()
+	notifyFailedWatches(failed, "target agent disconnected (target deleted)")
+}
+
+func (h *AgentHub) isTokenValidLocked(targetID int64, tokenHash string) bool {
+	if _, deleted := h.deletedTargets[targetID]; deleted {
+		return false
+	}
+	if expected, ok := h.activeTokens[targetID]; ok && expected != tokenHash {
+		return false
+	}
+	return true
 }
 
 func (h *AgentHub) IsOnline(targetID int64) bool {
@@ -83,13 +131,16 @@ func (h *AgentHub) IsOnline(targetID int64) bool {
 	return time.Now().Before(s.expiresAt) || s.waiterCh != nil
 }
 
-// Claim verifies that another live agent instance is not actively polling with the same token.
-func (h *AgentHub) Claim(targetID int64, instanceID string) error {
+// Claim verifies token validity and ensures another live agent instance is not actively polling with the same token.
+func (h *AgentHub) Claim(targetID int64, instanceID, tokenHash string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.isTokenValidLocked(targetID, tokenHash) {
+		return errs.Unauthorized("agent token revoked")
+	}
 	s := h.sessions[targetID]
 	if s == nil {
-		s = &agentSession{instanceID: instanceID}
+		s = &agentSession{instanceID: instanceID, tokenHash: tokenHash}
 		h.sessions[targetID] = s
 		return nil
 	}
@@ -99,17 +150,25 @@ func (h *AgentHub) Claim(targetID int64, instanceID string) error {
 	if instanceID != "" {
 		s.instanceID = instanceID
 	}
+	if tokenHash != "" {
+		s.tokenHash = tokenHash
+	}
 	return nil
 }
 
 // SetAgentMeta records the agent's advertised protocol version and supported command kinds.
-func (h *AgentHub) SetAgentMeta(targetID int64, protocolVersion int, supportedCommands []string) {
+func (h *AgentHub) SetAgentMeta(targetID int64, tokenHash string, protocolVersion int, supportedCommands []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.isTokenValidLocked(targetID, tokenHash) {
+		return
+	}
 	s := h.sessions[targetID]
 	if s == nil {
-		s = &agentSession{}
+		s = &agentSession{tokenHash: tokenHash}
 		h.sessions[targetID] = s
+	} else if s.tokenHash != "" && tokenHash != "" && s.tokenHash != tokenHash {
+		return
 	}
 	if protocolVersion > 0 {
 		s.protocolVersion = protocolVersion
@@ -167,24 +226,33 @@ func sessionSupportsCommand(s *agentSession, kind string) bool {
 }
 
 // TouchLease extends the active session lease while an agent streams step events.
-func (h *AgentHub) TouchLease(targetID int64) {
+// Returns false when the token has been revoked or the target deleted.
+func (h *AgentHub) TouchLease(targetID int64, tokenHash string) bool {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.isTokenValidLocked(targetID, tokenHash) {
+		return false
+	}
 	if s, ok := h.sessions[targetID]; ok {
 		s.expiresAt = time.Now().Add(h.leaseTTL)
 	}
-	h.mu.Unlock()
+	return true
 }
 
 // Poll refreshes the target's lease and blocks until a command arrives, Disconnect is called, or timeout expires.
-func (h *AgentHub) Poll(ctx context.Context, targetID int64, timeout time.Duration) (*AgentCommand, bool) {
+func (h *AgentHub) Poll(ctx context.Context, targetID int64, tokenHash string, timeout time.Duration) (*AgentCommand, bool) {
 	if timeout <= 0 {
 		timeout = DefaultPollTimeout
 	}
 
 	h.mu.Lock()
+	if !h.isTokenValidLocked(targetID, tokenHash) {
+		h.mu.Unlock()
+		return nil, true
+	}
 	s := h.sessions[targetID]
 	if s == nil {
-		s = &agentSession{}
+		s = &agentSession{tokenHash: tokenHash}
 		h.sessions[targetID] = s
 	}
 	s.expiresAt = time.Now().Add(h.leaseTTL)
@@ -250,28 +318,48 @@ func (h *AgentHub) Poll(ctx context.Context, targetID int64, timeout time.Durati
 	}
 }
 
+type failedWatch struct {
+	cmdID   string
+	onEvent func(AgentEvent)
+}
+
+func notifyFailedWatches(failed []failedWatch, reason string) {
+	for _, fw := range failed {
+		fw.onEvent(AgentEvent{
+			CommandID: fw.cmdID,
+			Error:     reason,
+			Done:      true,
+		})
+	}
+}
+
 // Disconnect immediately aborts any waiting long-poll, marks the target offline, and fails in-flight commands.
 func (h *AgentHub) Disconnect(targetID int64) {
-	h.disconnect(targetID, "", "target agent disconnected")
-}
-
-// DisconnectInstance gracefully disconnects only when the active session matches instanceID.
-func (h *AgentHub) DisconnectInstance(targetID int64, instanceID string) {
-	h.disconnect(targetID, instanceID, "target agent disconnected")
-}
-
-func (h *AgentHub) disconnect(targetID int64, instanceID, reason string) {
-	type failedWatch struct {
-		cmdID   string
-		onEvent func(AgentEvent)
-	}
-
 	h.mu.Lock()
+	failed := h.disconnectLocked(targetID, "", false)
+	h.mu.Unlock()
+	notifyFailedWatches(failed, "target agent disconnected")
+}
+
+// DisconnectInstance gracefully disconnects only when the token is still valid and the active session matches instanceID.
+// An empty instanceID cannot disconnect a named active session.
+func (h *AgentHub) DisconnectInstance(targetID int64, instanceID, tokenHash string) error {
+	h.mu.Lock()
+	if !h.isTokenValidLocked(targetID, tokenHash) {
+		h.mu.Unlock()
+		return errs.Unauthorized("agent token revoked")
+	}
+	failed := h.disconnectLocked(targetID, instanceID, true)
+	h.mu.Unlock()
+	notifyFailedWatches(failed, "target agent disconnected")
+	return nil
+}
+
+func (h *AgentHub) disconnectLocked(targetID int64, instanceID string, matchInstance bool) []failedWatch {
 	s, ok := h.sessions[targetID]
-	if instanceID != "" {
+	if matchInstance {
 		if !ok || (s.instanceID != "" && s.instanceID != instanceID) {
-			h.mu.Unlock()
-			return
+			return nil
 		}
 	}
 	if ok {
@@ -289,15 +377,7 @@ func (h *AgentHub) disconnect(targetID int64, instanceID, reason string) {
 			}
 		}
 	}
-	h.mu.Unlock()
-
-	for _, fw := range failed {
-		fw.onEvent(AgentEvent{
-			CommandID: fw.cmdID,
-			Error:     reason,
-			Done:      true,
-		})
-	}
+	return failed
 }
 
 func (h *AgentHub) Enqueue(targetID int64, cmd AgentCommand, onEvent func(AgentEvent)) error {
@@ -388,21 +468,25 @@ func (h *AgentHub) Unwatch(commandID string) {
 	h.mu.Unlock()
 }
 
-// ReportEvent delivers an agent event after verifying target ownership.
-// Returns true when the command is no longer active on the server so the agent cancels promptly.
-func (h *AgentHub) ReportEvent(targetID int64, ev AgentEvent) bool {
+// ReportEvent delivers an agent event after verifying token validity and target ownership.
+// Returns (canceled, ok): ok is false when the token has been revoked or target deleted.
+func (h *AgentHub) ReportEvent(targetID int64, tokenHash string, ev AgentEvent) (bool, bool) {
 	if ev.CommandID == "" {
-		return false
+		return false, true
 	}
 	h.mu.Lock()
+	if !h.isTokenValidLocked(targetID, tokenHash) {
+		h.mu.Unlock()
+		return false, false
+	}
 	w := h.watches[ev.CommandID]
 	if w == nil {
 		h.mu.Unlock()
-		return !ev.Done
+		return !ev.Done, true
 	}
 	if w.targetID != targetID {
 		h.mu.Unlock()
-		return false
+		return false, true
 	}
 	cb := w.onEvent
 	if ev.Done {
@@ -413,7 +497,7 @@ func (h *AgentHub) ReportEvent(targetID int64, ev AgentEvent) bool {
 	if cb != nil {
 		cb(ev)
 	}
-	return false
+	return false, true
 }
 
 // CancelCommand detaches the caller watch and immediately signals the agent to abort the command.

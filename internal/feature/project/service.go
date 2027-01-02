@@ -3,7 +3,6 @@ package project
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/errs"
+	"github.com/hstarorg/lane/internal/feature/release"
 	"github.com/hstarorg/lane/internal/provider"
 	"github.com/uptrace/bun"
 )
@@ -38,6 +38,7 @@ type ProjectView struct {
 	EnvVars          map[string]string `json:"env_vars"`
 	SecretKeys       []string          `json:"secret_keys"`
 	CurrentReleaseID *int64            `json:"current_release_id"`
+	CurrentTargetID  *int64            `json:"current_target_id"`
 	CreatedAt        time.Time         `json:"created_at"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -138,13 +139,16 @@ func (s *Service) registerLogStream(sessionID int64, cancel context.CancelFunc) 
 	}
 }
 
+func (s *Service) activeProjects() *bun.SelectQuery {
+	return s.db.NewSelect().Model((*db.Project)(nil)).
+		ColumnExpr("p.*, r.target_id AS current_target_id, r.snapshot_k8s_namespace AS current_namespace").
+		Join("LEFT JOIN releases r ON r.id = p.current_release_id AND r.project_id = p.id").
+		Where("p.deleted_at IS NULL")
+}
+
 func (s *Service) List(ctx context.Context) ([]ProjectView, error) {
 	var rows []db.Project
-	err := s.db.NewSelect().
-		Model(&rows).
-		Where("deleted_at IS NULL").
-		OrderExpr("created_at DESC, id DESC").
-		Scan(ctx)
+	err := s.activeProjects().OrderExpr("p.created_at DESC, p.id DESC").Scan(ctx, &rows)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}
@@ -360,6 +364,12 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 		return ProjectView{}, errs.BadRequest("action must be start, restart, stop, or down")
 	}
 
+	unlock, ok := s.locker.TryLock(name)
+	if !ok {
+		return ProjectView{}, errs.Conflict("another release or runtime action is already in progress for this project")
+	}
+	defer unlock()
+
 	row, err := s.findActiveByName(ctx, name)
 	if err != nil {
 		return ProjectView{}, err
@@ -382,12 +392,6 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 		}
 	}
 
-	unlock, ok := s.locker.TryLock(row.ID)
-	if !ok {
-		return ProjectView{}, errs.Conflict("another release or runtime action is already in progress for this project")
-	}
-	defer unlock()
-
 	targetRow, namespace, err := s.resolveRuntimeTarget(ctx, row)
 	if err != nil {
 		return ProjectView{}, err
@@ -400,6 +404,12 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 		TargetType:   row.TargetType,
 		K8sNamespace: namespace,
 		Action:       action,
+	}
+	if action == provider.ActionDown && row.TargetType == db.TargetTypeKubernetes {
+		req.CleanupKinds, err = release.K8sCleanupKinds(ctx, s.db, row.ID, targetRow.ID, namespace)
+		if err != nil {
+			return ProjectView{}, fmt.Errorf("load Kubernetes cleanup kinds: %w", err)
+		}
 	}
 
 	if targetRow.Mode == db.TargetModeLocal {
@@ -454,6 +464,7 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 	case provider.ActionDown:
 		row.State = db.ProjectStateInactive
 		row.CurrentReleaseID = nil
+		row.CurrentTargetID = nil
 	}
 	row.UpdatedAt = now
 	if _, err := s.db.NewUpdate().
@@ -467,6 +478,12 @@ func (s *Service) RunAction(ctx context.Context, name string, action provider.Ru
 }
 
 func (s *Service) Delete(ctx context.Context, name string) error {
+	unlock, ok := s.locker.TryLock(name)
+	if !ok {
+		return errs.Conflict("another release or runtime action is already in progress for this project")
+	}
+	defer unlock()
+
 	row, err := s.findActiveByName(ctx, name)
 	if err != nil {
 		return err
@@ -747,42 +764,27 @@ func (s *Service) OpenExec(
 	return sess, execCtx, cleanup, nil
 }
 
-// resolveRuntimeTarget prefers the active release's deployed target/namespace over newly edited config.
+// Never redirect an active deployment's operations to a newly configured destination.
 func (s *Service) resolveRuntimeTarget(ctx context.Context, row *db.Project) (*db.Target, string, error) {
-	namespace := row.K8sNamespace
-	if row.CurrentReleaseID != nil && *row.CurrentReleaseID > 0 {
-		rel := new(db.Release)
-		err := s.db.NewSelect().
-			Model(rel).
-			Column("target_id", "snapshot_k8s_namespace").
-			Where("id = ?", *row.CurrentReleaseID).
-			Scan(ctx)
-		if err == nil && rel.TargetID > 0 {
-			if activeTarget, tErr := s.findActiveTarget(ctx, rel.TargetID); tErr == nil {
-				if row.TargetType == db.TargetTypeKubernetes && rel.SnapshotK8sNamespace != "" {
-					namespace = rel.SnapshotK8sNamespace
-				}
-				return activeTarget, namespace, nil
-			}
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, "", fmt.Errorf("load active release target: %w", err)
+	id, namespace := row.TargetID, row.K8sNamespace
+	if row.CurrentReleaseID != nil {
+		id, namespace = row.CurrentTargetID, row.CurrentNamespace
+		if id == nil {
+			return nil, "", errs.NotFound("active release unavailable")
 		}
 	}
-	if row.TargetID == nil {
+	if id == nil {
 		return nil, namespace, nil
 	}
-	targetRow, err := s.findActiveTarget(ctx, *row.TargetID)
-	if err != nil {
-		return nil, "", err
-	}
-	return targetRow, namespace, nil
+	target, err := s.findActiveTarget(ctx, *id)
+	return target, namespace, err
 }
 
 func deriveProjectState(targetType db.TargetType, current db.ProjectState, services []provider.ServiceRuntime) db.ProjectState {
 	if len(services) == 0 {
-		// Kubernetes Stop scales workloads to 0 replicas, leaving 0 pods while Deployments still exist.
-		if targetType == db.TargetTypeKubernetes && current == db.ProjectStateStopped {
-			return db.ProjectStateStopped
+		// Zero pods says nothing about remaining Kubernetes resources or scheduled jobs.
+		if targetType == db.TargetTypeKubernetes {
+			return current
 		}
 		return db.ProjectStateInactive
 	}
@@ -825,7 +827,7 @@ func (s *Service) reconcileProjectState(
 		return row.State, row.CurrentReleaseID
 	}
 
-	unlock, ok := s.locker.TryLock(row.ID)
+	unlock, ok := s.locker.TryLock(row.Name)
 	if !ok {
 		return row.State, row.CurrentReleaseID
 	}
@@ -861,10 +863,9 @@ func (s *Service) executorFor(t db.TargetType) provider.Executor {
 
 func (s *Service) findActiveByName(ctx context.Context, name string) (*db.Project, error) {
 	row := new(db.Project)
-	err := s.db.NewSelect().
-		Model(row).
-		Where("name = ? AND deleted_at IS NULL", strings.ToLower(strings.TrimSpace(name))).
-		Scan(ctx)
+	err := s.activeProjects().
+		Where("p.name = ?", strings.ToLower(strings.TrimSpace(name))).
+		Scan(ctx, row)
 	if err != nil {
 		return nil, db.WrapErr(err)
 	}
@@ -911,6 +912,7 @@ func (s *Service) toView(p *db.Project) (ProjectView, error) {
 		EnvVars:          env,
 		SecretKeys:       keys,
 		CurrentReleaseID: p.CurrentReleaseID,
+		CurrentTargetID:  p.CurrentTargetID,
 		CreatedAt:        p.CreatedAt,
 		UpdatedAt:        p.UpdatedAt,
 	}, nil

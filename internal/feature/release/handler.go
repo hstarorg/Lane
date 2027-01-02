@@ -32,7 +32,7 @@ func handleListRecent(svc *Service) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		c.Response().Header().Set("Cache-Control", "no-store")
 		limit, _ := strconv.Atoi(c.QueryParam("limit"))
-		items, err := svc.ListRecent(c.Request().Context(), limit)
+		items, err := svc.ListRecent(c.Request().Context(), limit, c.QueryParam("summary") == "1")
 		if err != nil {
 			return err
 		}
@@ -45,7 +45,7 @@ func handleListByProject(svc *Service) echo.HandlerFunc {
 		c.Response().Header().Set("Cache-Control", "no-store")
 		beforeSeq, _ := strconv.ParseInt(c.QueryParam("before_seq"), 10, 64)
 		limit, _ := strconv.Atoi(c.QueryParam("limit"))
-		items, err := svc.ListByProject(c.Request().Context(), c.Param("name"), beforeSeq, limit)
+		items, err := svc.ListByProject(c.Request().Context(), c.Param("name"), beforeSeq, limit, c.QueryParam("summary") == "1")
 		if err != nil {
 			return err
 		}
@@ -101,6 +101,10 @@ func handleStream(svc *Service) echo.HandlerFunc {
 		if err != nil {
 			return err
 		}
+		session := auth.CurrentSession(c)
+		ch, cancel := svc.Stream().Subscribe(id, session.ID)
+		defer cancel()
+
 		view, err := svc.GetByID(c.Request().Context(), id)
 		if err != nil {
 			return err
@@ -131,10 +135,6 @@ func handleStream(svc *Service) echo.HandlerFunc {
 		if view.Status != db.ReleaseStatusPending && view.Status != db.ReleaseStatusRunning {
 			return nil
 		}
-
-		session := auth.CurrentSession(c)
-		ch, cancel := svc.Stream().Subscribe(id, session.ID)
-		defer cancel()
 
 		for {
 			select {

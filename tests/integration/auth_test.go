@@ -5,14 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/hstarorg/lane/internal/crypto"
 	"github.com/hstarorg/lane/internal/db"
 	"github.com/hstarorg/lane/internal/feature/auth"
+	"github.com/hstarorg/lane/internal/feature/target"
+	"github.com/hstarorg/lane/internal/provider"
 	"github.com/hstarorg/lane/internal/server"
 )
 
@@ -295,7 +299,15 @@ func TestAuthSessionsKickAndChangePassword(t *testing.T) {
 		t.Fatalf("c1 should remain 200, got %d", rec.Code)
 	}
 
-	// Change password rejects wrong current password, then revokes all sessions on success.
+	// Change password rejects wrong or oversized current password, then revokes all sessions on success.
+	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/password", map[string]string{
+		"current_password": string(bytes.Repeat([]byte("a"), 200)),
+		"new_password":     "password-2",
+	}, c1, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("oversized current password = %d, want 400", rec.Code)
+	}
+
 	rec = doJSON(srv, http.MethodPost, "/api/v1/auth/password", map[string]string{
 		"current_password": "wrong",
 		"new_password":     "password-2",
@@ -372,6 +384,171 @@ func TestAuthLoginRateLimit(t *testing.T) {
 	srv.ServeHTTP(otherRec, req)
 	if otherRec.Code != http.StatusUnauthorized {
 		t.Fatalf("different IP status = %d, want 401", otherRec.Code)
+	}
+
+	// Default server ignores untrusted X-Forwarded-For (cannot spoof around 429).
+	spoofRec := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, map[string]string{"X-Forwarded-For": "203.0.113.99"})
+	if spoofRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("untrusted XFF should stay rate-limited (429), got %d", spoofRec.Code)
+	}
+
+	// Behind a configured trusted reverse proxy, distinct XFF clients get independent buckets
+	// while leftmost client-spoofed XFF entries still map to the real rightmost untrusted IP.
+	proxiedSrv := server.New(database, uiFS, "test-auth-proxied")
+	if err := server.ConfigureTrustedProxies(proxiedSrv, "127.0.0.1/32"); err != nil {
+		t.Fatalf("ConfigureTrustedProxies: %v", err)
+	}
+	auth.RegisterRoutes(proxiedSrv.Group("/api/v1"), auth.NewService(database))
+
+	for i := range 10 {
+		r := doJSON(proxiedSrv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+			"username": "",
+			"password": "",
+		}, nil, map[string]string{"X-Forwarded-For": fmt.Sprintf("1.2.3.%d, 198.51.100.55", i)})
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("proxied attacker attempt %d = %d, want 401", i+1, r.Code)
+		}
+	}
+	// 11th attempt from same real client (even with a different spoofed leftmost IP) MUST be 429.
+	if r := doJSON(proxiedSrv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, map[string]string{"X-Forwarded-For": "9.9.9.9, 198.51.100.55"}); r.Code != http.StatusTooManyRequests {
+		t.Fatalf("proxied spoofed leftmost XFF should hit 429, got %d", r.Code)
+	}
+	// Legitimate owner coming through the SAME reverse proxy (127.0.0.1) from a different client IP MUST NOT be locked out.
+	if r := doJSON(proxiedSrv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "",
+		"password": "",
+	}, nil, map[string]string{"X-Forwarded-For": "203.0.113.10"}); r.Code != http.StatusUnauthorized {
+		t.Fatalf("legitimate client behind trusted proxy was locked out: got %d, want 401", r.Code)
+	}
+
+	// Database-level singleton owner index blocks inserting a second distinct user row even outside Setup's fast-check.
+	now := time.Now().UTC()
+	if _, err := database.NewInsert().Model(&db.User{
+		Username:     "owner1",
+		PasswordHash: "hash1",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}).Exec(ctx); err != nil {
+		t.Fatalf("insert first owner: %v", err)
+	}
+	if _, err := database.NewInsert().Model(&db.User{
+		Username:     "owner2",
+		PasswordHash: "hash2",
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}).Exec(ctx); err == nil {
+		t.Fatal("expected uk_users_singleton to reject second user row")
+	}
+}
+
+func TestAuthSlowBodyRequestBlockedAfterSessionRevoke(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("open memory db: %v", err)
+	}
+	defer func() { _ = database.Close() }()
+
+	secretKey, err := crypto.LoadOrCreateSecretKey("slow-auth-test-key", "")
+	if err != nil {
+		t.Fatalf("secret key: %v", err)
+	}
+
+	srv := server.New(database, nil, "test-auth-slow-body")
+	api := srv.Group("/api/v1")
+	authSvc := auth.NewService(database)
+	targetSvc := target.NewService(database, secretKey, provider.NewAgentHub())
+	auth.RegisterRoutes(api, authSvc)
+	target.RegisterRoutes(api, targetSvc, authSvc)
+
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	// Create owner (session 1) and login a second session (session 2).
+	rec1 := doJSON(srv, http.MethodPost, "/api/v1/auth/setup", map[string]string{
+		"username": "owner",
+		"password": "correct-password-1",
+	}, nil, nil)
+	c1 := findCookie(rec1.Result().Cookies(), auth.SessionCookieName)
+
+	rec2 := doJSON(srv, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "owner",
+		"password": "correct-password-1",
+	}, nil, nil)
+	c2 := findCookie(rec2.Result().Cookies(), auth.SessionCookieName)
+
+	// Find session 2 ID from session 1.
+	listRec := doJSON(srv, http.MethodGet, "/api/v1/auth/sessions", nil, c1, nil)
+	var listResp struct {
+		Sessions []struct {
+			ID        int64 `json:"id"`
+			IsCurrent bool  `json:"is_current"`
+		} `json:"sessions"`
+	}
+	decodeJSON(t, listRec, &listResp)
+	var session2ID int64
+	for _, s := range listResp.Sessions {
+		if !s.IsCurrent {
+			session2ID = s.ID
+		}
+	}
+	if session2ID == 0 {
+		t.Fatal("missing second session ID")
+	}
+
+	// Start a slow-body POST /api/v1/targets using session 2 so RequireAuth succeeds before body completes.
+	pr, pw := io.Pipe()
+	slowReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/api/v1/targets", pr)
+	if err != nil {
+		t.Fatalf("new slow req: %v", err)
+	}
+	slowReq.AddCookie(c2)
+	slowReq.Header.Set("Content-Type", "application/json")
+
+	statusCh := make(chan int, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(slowReq)
+		if err != nil {
+			statusCh <- -1
+			return
+		}
+		_ = resp.Body.Close()
+		statusCh <- resp.StatusCode
+	}()
+
+	_, _ = pw.Write([]byte(`{"name":"hijacked-target",`))
+	time.Sleep(60 * time.Millisecond)
+
+	// Revoke session 2 while its slow-body request is in flight.
+	revokeRec := doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/auth/sessions/%d", session2ID), nil, c1, nil)
+	if revokeRec.Code != http.StatusNoContent {
+		t.Fatalf("revoke session 2 = %d %s", revokeRec.Code, revokeRec.Body.String())
+	}
+
+	// Release the rest of the slow body.
+	_, _ = pw.Write([]byte(`"target_type":"docker_compose"}`))
+	_ = pw.Close()
+
+	if status := <-statusCh; status != http.StatusUnauthorized {
+		t.Fatalf("slow-body request after session revoke = %d, want 401", status)
+	}
+
+	// Verify no target was created by the revoked session.
+	targetsRec := doJSON(srv, http.MethodGet, "/api/v1/targets", nil, c1, nil)
+	var targetsResp struct {
+		Targets []target.TargetView `json:"targets"`
+	}
+	decodeJSON(t, targetsRec, &targetsResp)
+	for _, tg := range targetsResp.Targets {
+		if tg.Name == "hijacked-target" {
+			t.Fatal("revoked slow-body request unexpectedly created target")
+		}
 	}
 }
 

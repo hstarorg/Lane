@@ -163,9 +163,21 @@ func handleStreamLogs(svc *Service) echo.HandlerFunc {
 		res.WriteHeader(http.StatusOK)
 
 		rc := http.NewResponseController(res)
+		var writeMu sync.Mutex
+		streamClosed := false
+		defer func() {
+			writeMu.Lock()
+			streamClosed = true
+			writeMu.Unlock()
+		}()
 		writeSSE := func(eventName string, payload any) {
 			data, err := json.Marshal(payload)
 			if err != nil {
+				return
+			}
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			if streamClosed {
 				return
 			}
 			_, _ = fmt.Fprintf(res, "event: %s\ndata: %s\n\n", eventName, data)
@@ -220,6 +232,11 @@ func handleExec(svc *Service) echo.HandlerFunc {
 			return errs.BadRequest(err.Error())
 		}
 
+		// Validate project exists before upgrading to WebSocket so unknown projects return 404 without allocating WS resources.
+		if _, err := svc.GetByName(c.Request().Context(), name); err != nil {
+			return err
+		}
+
 		// Upgrade first (enforces same-origin 403) so runtime/agent errors can be sent as readable WS frames.
 		conn, err := websocket.Accept(c.Response(), c.Request(), nil)
 		if err != nil {
@@ -232,8 +249,10 @@ func handleExec(svc *Service) echo.HandlerFunc {
 		execSess, execCtx, cleanup, err := svc.OpenExec(c.Request().Context(), session.ID, name, in)
 		if err != nil {
 			msg, _ := json.Marshal(map[string]string{"type": "error", "message": err.Error()})
-			_ = conn.Write(c.Request().Context(), websocket.MessageText, msg)
-			_ = conn.Close(websocket.StatusNormalClosure, "exec open failed")
+			writeCtx, cancelWrite := context.WithTimeout(c.Request().Context(), 2*time.Second)
+			_ = conn.Write(writeCtx, websocket.MessageText, msg)
+			cancelWrite()
+			_ = conn.CloseNow()
 			return nil
 		}
 		defer func() {
@@ -269,8 +288,9 @@ func handleExec(svc *Service) echo.HandlerFunc {
 		go func() {
 			select {
 			case <-idleTimer.C:
-				_ = conn.Close(websocket.StatusGoingAway, "terminal idle timeout")
+				// Avoid conn.Close close-handshake wait which can block indefinitely on malformed/stalled peers.
 				cancelWS()
+				_ = conn.CloseNow()
 			case <-wsCtx.Done():
 			}
 		}()
@@ -290,15 +310,19 @@ func handleExec(svc *Service) echo.HandlerFunc {
 					}
 				}
 				if rErr != nil {
-					if !errors.Is(rErr, io.EOF) && wsCtx.Err() == nil {
-						msg, _ := json.Marshal(map[string]string{"type": "error", "message": rErr.Error()})
-						_ = conn.Write(wsCtx, websocket.MessageText, msg)
-					} else if wsCtx.Err() == nil {
-						msg, _ := json.Marshal(map[string]string{"type": "exit"})
-						_ = conn.Write(wsCtx, websocket.MessageText, msg)
+					if wsCtx.Err() == nil {
+						writeCtx, cancelWrite := context.WithTimeout(wsCtx, 2*time.Second)
+						if !errors.Is(rErr, io.EOF) {
+							msg, _ := json.Marshal(map[string]string{"type": "error", "message": rErr.Error()})
+							_ = conn.Write(writeCtx, websocket.MessageText, msg)
+						} else {
+							msg, _ := json.Marshal(map[string]string{"type": "exit"})
+							_ = conn.Write(writeCtx, websocket.MessageText, msg)
+						}
+						cancelWrite()
 					}
-					_ = conn.Close(websocket.StatusNormalClosure, "process exited")
 					cancelWS()
+					_ = conn.CloseNow()
 					return
 				}
 			}

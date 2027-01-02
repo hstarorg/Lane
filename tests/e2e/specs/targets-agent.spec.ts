@@ -177,6 +177,17 @@ test("deploy Docker Compose through remote lane -agent and enforce target delete
     timeout: 15_000,
   })
 
+  // Saving a different next destination must leave the active agent protected.
+  await page.getByRole("button", { name: "Edit", exact: true }).click()
+  await page.locator("#workspace-target").click()
+  await page.getByRole("option", { name: /local-docker/ }).click()
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(page.getByRole("status")).toContainText(/saved/i)
+  await page.getByRole("link", { name: "Targets" }).click()
+  await page.getByRole("button", { name: /remote-deploy-node/ }).click()
+  await expect(page.getByRole("button", { name: "Delete" })).toBeDisabled()
+  await page.getByRole("link", { name: "Remote Agent App" }).click()
+
   // Take down and delete project so the remote target becomes deletable again.
   await page.getByRole("button", { name: "Down" }).click()
   await page.getByRole("dialog").getByRole("button", { name: "Run Down" }).click()

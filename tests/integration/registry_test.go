@@ -175,6 +175,36 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 		t.Fatalf("PATCH /registries = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// Changing server or escalating is_insecure without re-entering password MUST be rejected with 400
+	// so stored credentials cannot be redirected to a different host or downgraded to plaintext HTTP.
+	rec = doJSON(srv, http.MethodPatch, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), map[string]any{
+		"server":   "evil.registry.example",
+		"password": "",
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH server without password = %d, want 400", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPatch, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), map[string]any{
+		"is_insecure": true,
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("PATCH escalate is_insecure without password = %d, want 400", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]any{
+		"id":     dhResp.Registry.ID,
+		"server": "evil.registry.example",
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /registries/test redirected server without password = %d, want 400", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries/test", map[string]any{
+		"id":          dhResp.Registry.ID,
+		"is_insecure": true,
+	}, cookie, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /registries/test escalated is_insecure without password = %d, want 400", rec.Code)
+	}
+
 	// Verify GET /api/v1/registries lists both created credentials without exposing passwords.
 	rec = doJSON(srv, http.MethodGet, "/api/v1/registries", nil, cookie, nil)
 	if rec.Code != http.StatusOK {
@@ -300,10 +330,19 @@ func TestRegistriesCRUDAndReleaseInjection(t *testing.T) {
 		t.Fatalf("expected Bearer OCI v2 bad password to fail cleanly, got %+v", testRes)
 	}
 
-	// Delete docker.io entry.
+	// Delete docker.io entry, and add an unrelated global registry that MUST NOT be dispatched
+	// to a project whose manifest only references scr.abcde.sh.
 	rec = doJSON(srv, http.MethodDelete, fmt.Sprintf("/api/v1/registries/%d", dhResp.Registry.ID), nil, cookie, nil)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /registries = %d", rec.Code)
+	}
+	rec = doJSON(srv, http.MethodPost, "/api/v1/registries", map[string]string{
+		"server":   "unused.private.example",
+		"username": "unused-user",
+		"password": "unused-super-secret",
+	}, cookie, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /registries unused = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Create local target & project, trigger release, and verify decrypted registry injection + log redaction.

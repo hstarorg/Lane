@@ -80,6 +80,7 @@ export interface Project {
   env_vars: Record<string, string>
   secret_keys: string[]
   current_release_id: number | null
+  current_target_id: number | null
   created_at: string
   updated_at: string
 }

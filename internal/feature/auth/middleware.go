@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/hstarorg/lane/internal/db"
@@ -25,10 +27,28 @@ func RequireAuth(svc *Service) echo.MiddlewareFunc {
 			if err != nil {
 				return err
 			}
-			svc.TouchSession(c.Request().Context(), session, extractSessionMeta(c, time.Now().UTC()))
+			// Bind both explicit revocation and natural session expiry to the request context so
+			// long-lived SSE / WebSocket streams terminate automatically when a session expires or is kicked.
+			reqCtx, cancel := context.WithDeadline(c.Request().Context(), session.ExpiresAt)
+			untrack, ok := svc.TrackRequest(session.TokenHash, cancel)
+			if !ok {
+				cancel()
+				return errs.Unauthorized("session is invalid or expired")
+			}
+			defer func() {
+				untrack()
+				cancel()
+			}()
+			c.SetRequest(c.Request().WithContext(reqCtx))
+
+			svc.TouchSession(reqCtx, session, extractSessionMeta(c, time.Now().UTC()))
 			c.Set(ctxKeySession, session)
 			c.Set(ctxKeyUser, user)
-			return next(c)
+			err = next(c)
+			if err != nil && errors.Is(err, context.Canceled) && svc.IsSessionRevoked(session.TokenHash) {
+				return errs.Unauthorized("session is invalid or expired")
+			}
+			return err
 		}
 	}
 }

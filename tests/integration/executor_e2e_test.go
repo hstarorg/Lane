@@ -161,6 +161,7 @@ JSON
         exit 0
         ;;
       cronjob)
+        [ "${FAKE_FAIL_LIST:-}" != 1 ] || exit 1
         echo "cronjob.batch/nightly"
         exit 0
         ;;
@@ -190,8 +191,15 @@ JSON
     exit 0
     ;;
   delete)
+    case ",$2," in
+      *,role,*|*,rolebinding,*) echo "Forbidden: cannot list RBAC resources" >&2; exit 1 ;;
+    esac
     echo "No resources found"
     exit 0
+    ;;
+  wait)
+    echo "timed out waiting for condition" >&2
+    exit 1
     ;;
   rollout)
     if [ "${2:-}" = "status" ]; then
@@ -351,7 +359,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 		"display_name":  "Fake Compose App",
 		"target_type":   "docker_compose",
 		"target_id":     localDockerID,
-		"manifest_yaml": "services:\n  app:\n    image: ghcr.io/org/app:${TAG:-latest}\n",
+		"manifest_yaml": "services:\n  app:\n    image: $REGISTRY/org/app:${TAG:-latest}\n",
 	}, cookie, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create project = %d %s", rec.Code, rec.Body.String())
@@ -363,7 +371,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 	projName := projResp.Project.Name
 
 	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projName, map[string]any{
-		"env_vars":    map[string]string{"TAG": "v1.2.3"},
+		"env_vars":    map[string]string{"TAG": "v1.2.3", "REGISTRY": "ghcr.io"},
 		"secrets_set": map[string]string{"APP_SECRET": "compose-app-secret-42"},
 	}, cookie, nil)
 	if rec.Code != http.StatusOK {
@@ -390,7 +398,7 @@ func TestFullStackLocalComposeExecutorFlow(t *testing.T) {
 
 	// Verify rendered compose.yaml, .env, DOCKER_CONFIG injection, and log redaction.
 	writtenCompose, err := os.ReadFile(filepath.Join(workDir, projName, "compose.yaml"))
-	if err != nil || !strings.Contains(string(writtenCompose), "ghcr.io/org/app:v1.2.3") {
+	if err != nil || !strings.Contains(string(writtenCompose), "$REGISTRY/org/app:v1.2.3") {
 		t.Fatalf("expected rendered compose.yaml, err=%v content=%q", err, string(writtenCompose))
 	}
 	if dotEnv, err := os.ReadFile(filepath.Join(workDir, projName, ".env")); err != nil || !strings.Contains(string(dotEnv), "TAG=v1.2.3") {
@@ -584,7 +592,12 @@ func TestFullStackK8sExecutorAndAgentFlow(t *testing.T) {
 	// Simulate concurrent namespace AlreadyExists race on first apply.
 	t.Setenv("FAKE_KUBECTL_NS_RACE", "1")
 
-	k8sManifest := `apiVersion: apps/v1
+	k8sManifest := `apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: web
+---
+apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: web
@@ -677,7 +690,7 @@ spec:
 		t.Fatalf("read kubectl stdin capture: %v", err)
 	}
 	for _, want := range []string{
-		provider.K8sRegistrySecretName,
+		provider.K8sProjectRegistrySecretName(projName),
 		"custom-pull-secret",
 		"kubernetes.io/dockerconfigjson",
 		"lane.io/project: " + projName,
@@ -692,6 +705,12 @@ spec:
 	cmdLog, _ := os.ReadFile(fake.kubectlCmdLog)
 	if !strings.Contains(string(cmdLog), "create namespace demo-ns") {
 		t.Fatalf("expected auto namespace creation, kubectl log:\n%s", string(cmdLog))
+	}
+	if strings.Contains(string(cmdLog), ",serviceaccount") {
+		t.Fatal("first release requested cleanup permissions for a new ServiceAccount")
+	}
+	if kinds, err := release.K8sCleanupKinds(ctx, database, projResp.Project.ID, targetResp.Target.ID, "other-ns"); err != nil || len(kinds) != 0 {
+		t.Fatalf("cleanup crossed namespace boundary: %v, %v", kinds, err)
 	}
 
 	// 6. Inspect K8s runtime (PodList + ServiceList NodePort parsing) via Agent tunnel.
@@ -716,6 +735,15 @@ spec:
 		t.Fatalf("k8s log stream did not redact secret: %s", rec.Body.String())
 	}
 
+	// Down must use the deployed snapshot even if the draft has removed a resource.
+	_, nextManifest, _ := strings.Cut(k8sManifest, "---\n")
+	rec = doJSON(srv, http.MethodPatch, "/api/v1/projects/"+projName, map[string]any{
+		"manifest_yaml": nextManifest,
+	}, cookie, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edit k8s manifest = %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 8. Exercise K8s actions over Agent tunnel: restart, stop (scale + cronjob suspend), down.
 	for _, act := range []string{"restart", "stop", "down"} {
 		rec = doJSON(srv, http.MethodPost, "/api/v1/projects/"+projName+"/actions/"+act, nil, cookie, nil)
@@ -729,6 +757,7 @@ spec:
 		"scale deployment,statefulset --replicas=0",
 		"patch cronjob.batch/nightly",
 		"delete deployment,statefulset,daemonset",
+		",serviceaccount -n demo-ns",
 	} {
 		if !strings.Contains(string(cmdLog), want) {
 			t.Fatalf("kubectl log missing %q:\n%s", want, string(cmdLog))
@@ -751,5 +780,43 @@ spec:
 	cmdLog, _ = os.ReadFile(fake.kubectlCmdLog)
 	if !strings.Contains(string(cmdLog), "get events -n demo-ns") {
 		t.Fatalf("expected dumpVerifyDiagnostics to fetch events, kubectl log:\n%s", string(cmdLog))
+	}
+	if strings.Count(string(cmdLog), ",serviceaccount -n demo-ns") != 2 {
+		t.Fatalf("expected both down and prune to include the previous ServiceAccount:\n%s", cmdLog)
+	}
+	if kinds, err := release.K8sCleanupKinds(ctx, database, projResp.Project.ID, targetResp.Target.ID, "demo-ns"); err != nil || len(kinds) != 0 {
+		t.Fatalf("successful prune should retire the previous ServiceAccount even if verify failed: %v, %v", kinds, err)
+	}
+}
+
+func TestK8sStandalonePodAndCronJobErrors(t *testing.T) {
+	fake := installFakeRuntimeCLIs(t)
+	exec := provider.NewK8sExecutor()
+	req := provider.ReleaseRequest{ProjectName: "demo", K8sNamespace: "default", Seq: 3,
+		ManifestYAML: "apiVersion: v1\nkind: Pod\nmetadata: {name: web}\nspec: {containers: [{name: web, image: nginx}]}"}
+	if err := exec.RunStep(t.Context(), req, "apply", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.RunStep(t.Context(), req, "verify", nil); err == nil {
+		t.Fatal("standalone pod readiness timeout was ignored")
+	}
+	t.Setenv("FAKE_FAIL_LIST", "1")
+	action := provider.ActionRequest{ProjectName: "demo", K8sNamespace: "default", Action: provider.ActionStop}
+	if err := exec.RunAction(t.Context(), action); err == nil {
+		t.Fatal("cronjob lookup failure was ignored")
+	}
+	action.Action = provider.ActionDown
+	action.CleanupKinds = []string{"pod", "persistentvolumeclaim"}
+	if err := exec.RunAction(t.Context(), action); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(fake.kubectlCmdLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"wait --for=condition=Ready pod/web", ",pod -n default", "lane.io/managed-by=lane,lane.io/release-seq,lane.io/release-seq!=3"} {
+		if !strings.Contains(string(log), want) || strings.Contains(string(log), "persistentvolumeclaim") {
+			t.Fatalf("unexpected kubectl operations, want %s: %s", want, log)
+		}
 	}
 }

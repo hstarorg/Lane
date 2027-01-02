@@ -203,7 +203,7 @@
     "workDirectory": "Work directory",
     "assignedProjects": "Assigned projects",
     "noAssignedProjects": "No projects assigned to this target yet.",
-    "reassignHint": "Reassign the projects above to another target before deleting this node.",
+    "reassignHint": "Before deleting this node, run Down on active deployments and reassign projects that still point here.",
     "copiedProjectId": "Copied {{name}}",
     "clickToCopy": "Click to copy {{name}}",
     "renameTitle": "Rename target",

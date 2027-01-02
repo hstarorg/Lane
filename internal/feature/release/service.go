@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -134,25 +136,35 @@ func (s *Service) RecoverOrphaned(ctx context.Context) error {
 	})
 }
 
-func (s *Service) ListRecent(ctx context.Context, limit int) ([]ReleaseView, error) {
+func (s *Service) listQuery(summary bool) *bun.SelectQuery {
+	q := s.db.NewSelect().Model((*db.Release)(nil)).
+		Join("JOIN projects AS p ON p.id = r.project_id").
+		Where("p.deleted_at IS NULL")
+	if summary {
+		// The workspace compares saved changes with the active deployment only.
+		q.ExcludeColumn("snapshot_manifest", "snapshot_env_vars").
+			ColumnExpr("CASE WHEN r.id = p.current_release_id THEN r.snapshot_manifest ELSE '' END AS snapshot_manifest").
+			ColumnExpr("CASE WHEN r.id = p.current_release_id THEN r.snapshot_env_vars ELSE '{}' END AS snapshot_env_vars")
+	}
+	return q
+}
+
+func (s *Service) ListRecent(ctx context.Context, limit int, summary bool) ([]ReleaseView, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
 	var rows []db.Release
-	err := s.db.NewSelect().
-		Model(&rows).
-		Join("JOIN projects AS p ON p.id = r.project_id").
-		Where("p.deleted_at IS NULL").
+	err := s.listQuery(summary).
 		OrderExpr("r.created_at DESC, r.id DESC").
 		Limit(int64(limit)).
-		Scan(ctx)
+		Scan(ctx, &rows)
 	if err != nil {
 		return nil, fmt.Errorf("list recent releases: %w", err)
 	}
-	return s.hydrateViews(ctx, rows)
+	return s.hydrateViews(ctx, rows, summary)
 }
 
-func (s *Service) ListByProject(ctx context.Context, projectName string, beforeSeq int64, limit int) ([]ReleaseView, error) {
+func (s *Service) ListByProject(ctx context.Context, projectName string, beforeSeq int64, limit int, summary bool) ([]ReleaseView, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -164,9 +176,8 @@ func (s *Service) ListByProject(ctx context.Context, projectName string, beforeS
 		return nil, db.WrapErr(err)
 	}
 
-	q := s.db.NewSelect().
-		Model((*db.Release)(nil)).
-		Where("project_id = ?", projectRow.ID).
+	q := s.listQuery(summary).
+		Where("r.project_id = ?", projectRow.ID).
 		OrderExpr("seq DESC").
 		Limit(int64(limit))
 	if beforeSeq > 0 {
@@ -176,7 +187,7 @@ func (s *Service) ListByProject(ctx context.Context, projectName string, beforeS
 	if err := q.Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("list project releases: %w", err)
 	}
-	return s.hydrateViews(ctx, rows)
+	return s.hydrateViews(ctx, rows, summary)
 }
 
 func (s *Service) GetByID(ctx context.Context, id int64) (ReleaseView, error) {
@@ -184,7 +195,7 @@ func (s *Service) GetByID(ctx context.Context, id int64) (ReleaseView, error) {
 	if err := s.db.NewSelect().Model(row).Where("id = ?", id).Scan(ctx); err != nil {
 		return ReleaseView{}, db.WrapErr(err)
 	}
-	views, err := s.hydrateViews(ctx, []db.Release{*row})
+	views, err := s.hydrateViews(ctx, []db.Release{*row}, false)
 	if err != nil {
 		return ReleaseView{}, err
 	}
@@ -192,6 +203,18 @@ func (s *Service) GetByID(ctx context.Context, id int64) (ReleaseView, error) {
 }
 
 func (s *Service) Create(ctx context.Context, projectName, version, note string) (ReleaseView, error) {
+	unlock, ok := s.locker.TryLock(projectName)
+	if !ok {
+		return ReleaseView{}, errs.Conflict("another release or runtime action is already in progress for this project")
+	}
+
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			unlock()
+		}
+	}()
+
 	projectRow := new(db.Project)
 	if err := s.db.NewSelect().
 		Model(projectRow).
@@ -214,19 +237,12 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 		return ReleaseView{}, errs.Conflict("target " + targetRow.Name + " is offline")
 	}
 
-	unlock, ok := s.locker.TryLock(projectRow.ID)
-	if !ok {
-		return ReleaseView{}, errs.Conflict("another release or runtime action is already in progress for this project")
-	}
-
 	secrets, err := crypto.DecryptSecrets(s.secretKey, projectRow.SecretsEncrypted)
 	if err != nil {
-		unlock()
 		return ReleaseView{}, fmt.Errorf("decrypt project secrets: %w", err)
 	}
 	registries, err := s.loadRegistryAuths(ctx)
 	if err != nil {
-		unlock()
 		return ReleaseView{}, err
 	}
 
@@ -285,7 +301,6 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 		return nil
 	})
 	if err != nil {
-		unlock()
 		return ReleaseView{}, err
 	}
 
@@ -294,6 +309,7 @@ func (s *Service) Create(ctx context.Context, projectName, version, note string)
 	s.cancels[rel.ID] = cancel
 	s.mu.Unlock()
 
+	handedOff = true
 	go s.runRelease(runCtx, unlock, projectRow, targetRow, rel, steps, secrets, registries)
 
 	return toReleaseView(rel, targetRow.Name, steps), nil
@@ -345,6 +361,28 @@ func (s *Service) loadRegistryAuths(ctx context.Context) ([]provider.RegistryAut
 	return out, nil
 }
 
+// K8sCleanupKinds includes partial applies since the last successful prune at this destination.
+func K8sCleanupKinds(ctx context.Context, database *bun.DB, projectID, targetID int64, namespace string) ([]string, error) {
+	applied := database.NewSelect().Model((*db.Release)(nil)).
+		Join("JOIN release_steps rs ON rs.release_id = r.id").
+		Where("r.project_id = ? AND r.target_id = ? AND r.snapshot_k8s_namespace = ?", projectID, targetID, namespace).
+		Where("rs.step_key = 'apply' AND rs.started_at IS NOT NULL")
+	lastSuccess := applied.Clone().ColumnExpr("r.seq").Where("rs.status = ?", db.StepStatusSucceeded).
+		OrderExpr("r.seq DESC").Limit(1)
+	var snapshots []db.Release
+	if err := applied.Column("snapshot_manifest", "snapshot_env_vars").
+		Where("r.seq >= COALESCE((?), 0)", lastSuccess).Scan(ctx, &snapshots); err != nil {
+		return nil, err
+	}
+	kinds := make(map[string]struct{})
+	for _, snapshot := range snapshots {
+		if err := provider.CollectK8sCleanupKinds(snapshot.SnapshotManifest, snapshot.SnapshotEnvVars, kinds); err != nil {
+			return nil, err
+		}
+	}
+	return slices.Sorted(maps.Keys(kinds)), nil
+}
+
 func (s *Service) runRelease(
 	ctx context.Context,
 	unlock func(),
@@ -368,12 +406,27 @@ func (s *Service) runRelease(
 	}()
 
 	dbCtx := context.Background()
-	started := time.Now().UTC()
-	_, _ = s.db.NewUpdate().
+	stop := func(ev StreamEvent, logText string) {
+		ev.Type, ev.ReleaseID = "done", rel.ID
+		if err := s.finishStopped(dbCtx, ev, logText); err != nil {
+			slog.Error("could not persist release outcome", "release_id", rel.ID, "err", err)
+			return
+		}
+		s.stream.Publish(rel.ID, ev)
+	}
+	writeFailed := func(err error) {
+		slog.Error("release state write failed", "release_id", rel.ID, "err", err)
+		stop(StreamEvent{Status: db.ReleaseStatusFailed, StepStatus: db.StepStatusFailed,
+			ErrorMessage: "could not save release state; check the deployment before retrying"}, "")
+	}
+	if _, err := s.db.NewUpdate().
 		Model((*db.Release)(nil)).
-		Set("status = ?, started_at = ?", db.ReleaseStatusRunning, started).
+		Set("status = ?, started_at = ?", db.ReleaseStatusRunning, time.Now().UTC()).
 		Where("id = ?", rel.ID).
-		Exec(dbCtx)
+		Exec(dbCtx); err != nil {
+		writeFailed(err)
+		return
+	}
 
 	req := provider.ReleaseRequest{
 		ProjectName:  projectRow.Name,
@@ -385,7 +438,17 @@ func (s *Service) runRelease(
 		K8sNamespace: rel.SnapshotK8sNamespace,
 		EnvVars:      rel.SnapshotEnvVars,
 		Secrets:      secrets,
-		Registries:   registries,
+	}
+	// Only dispatch registry credentials whose host is actually referenced by this release's manifest.
+	req.Registries = provider.FilterRegistriesForRelease(req, registries)
+	if req.TargetType == db.TargetTypeKubernetes {
+		kinds, err := K8sCleanupKinds(dbCtx, s.db, rel.ProjectID, rel.TargetID, req.K8sNamespace)
+		if err != nil {
+			slog.Error("load Kubernetes cleanup kinds", "release_id", rel.ID, "err", err)
+			stop(StreamEvent{Status: db.ReleaseStatusFailed, ErrorMessage: "could not load Kubernetes cleanup history"}, "")
+			return
+		}
+		req.CleanupKinds = kinds
 	}
 
 	var execImpl provider.Executor
@@ -400,16 +463,19 @@ func (s *Service) runRelease(
 	for idx := range steps {
 		step := &steps[idx]
 		if ctx.Err() != nil {
-			s.finishCanceled(dbCtx, rel.ID, step.StepOrder)
+			stop(StreamEvent{Status: db.ReleaseStatusCanceled, StepStatus: db.StepStatusCanceled, ErrorMessage: "canceled by user"}, "")
 			return
 		}
 
 		stepStart := time.Now().UTC()
-		_, _ = s.db.NewUpdate().
+		if _, err := s.db.NewUpdate().
 			Model((*db.ReleaseStep)(nil)).
 			Set("status = ?, started_at = ?", db.StepStatusRunning, stepStart).
 			Where("id = ?", step.ID).
-			Exec(dbCtx)
+			Exec(dbCtx); err != nil {
+			writeFailed(err)
+			return
+		}
 		s.stream.Publish(rel.ID, StreamEvent{
 			Type:       "step",
 			ReleaseID:  rel.ID,
@@ -419,14 +485,22 @@ func (s *Service) runRelease(
 			StepStatus: db.StepStatusRunning,
 		})
 
+		var logMu sync.Mutex
 		var logBuf strings.Builder
+		logClosed := false
 		appendLog := func(line string) {
+			logMu.Lock()
+			if logClosed {
+				logMu.Unlock()
+				return
+			}
 			if logBuf.Len()+len(line)+1 <= maxStepLogBytes {
 				if logBuf.Len() > 0 {
 					logBuf.WriteByte('\n')
 				}
 				logBuf.WriteString(line)
 			}
+			logMu.Unlock()
 			s.stream.Publish(rel.ID, StreamEvent{
 				Type:      "log",
 				ReleaseID: rel.ID,
@@ -434,6 +508,13 @@ func (s *Service) runRelease(
 				StepKey:   step.StepKey,
 				LogLine:   line,
 			})
+		}
+		snapshotLog := func() string {
+			logMu.Lock()
+			logClosed = true
+			text := logBuf.String()
+			logMu.Unlock()
+			return text
 		}
 
 		var stepErr error
@@ -448,50 +529,28 @@ func (s *Service) runRelease(
 		}
 
 		stepEnd := time.Now().UTC()
-		if stepErr != nil {
-			if errors.Is(ctx.Err(), context.Canceled) {
-				_, _ = s.db.NewUpdate().
-					Model((*db.ReleaseStep)(nil)).
-					Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusCanceled, "canceled by user", logBuf.String(), stepEnd).
-					Where("id = ?", step.ID).
-					Exec(dbCtx)
-				s.finishCanceled(dbCtx, rel.ID, step.StepOrder+1)
-				return
+		stepLogText := snapshotLog()
+		if stepErr != nil || ctx.Err() != nil {
+			ev := StreamEvent{StepOrder: step.StepOrder, StepKey: step.StepKey}
+			if ctx.Err() != nil {
+				ev.Status, ev.StepStatus, ev.ErrorMessage = db.ReleaseStatusCanceled, db.StepStatusCanceled, "canceled by user"
+			} else {
+				ev.Status, ev.StepStatus = db.ReleaseStatusFailed, db.StepStatusFailed
+				ev.ErrorMessage = provider.RedactSecrets(stepErr.Error(), provider.MergeRedactSecrets(secrets, registries))
+				slog.Warn("release failed", "release_id", rel.ID, "project", projectRow.Name, "step", step.StepKey, "err", ev.ErrorMessage)
 			}
-			errMsg := provider.RedactSecrets(stepErr.Error(), provider.MergeRedactSecrets(secrets, registries))
-			_, _ = s.db.NewUpdate().
-				Model((*db.ReleaseStep)(nil)).
-				Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", db.StepStatusFailed, errMsg, logBuf.String(), stepEnd).
-				Where("id = ?", step.ID).
-				Exec(dbCtx)
-			_, _ = s.db.NewUpdate().
-				Model((*db.ReleaseStep)(nil)).
-				Set("status = ?", db.StepStatusSkipped).
-				Where("release_id = ? AND step_order > ?", rel.ID, step.StepOrder).
-				Exec(dbCtx)
-			_, _ = s.db.NewUpdate().
-				Model((*db.Release)(nil)).
-				Set("status = ?, error_message = ?, finished_at = ?", db.ReleaseStatusFailed, errMsg, stepEnd).
-				Where("id = ?", rel.ID).
-				Exec(dbCtx)
-			s.stream.Publish(rel.ID, StreamEvent{
-				Type:         "done",
-				ReleaseID:    rel.ID,
-				Status:       db.ReleaseStatusFailed,
-				StepOrder:    step.StepOrder,
-				StepKey:      step.StepKey,
-				StepStatus:   db.StepStatusFailed,
-				ErrorMessage: errMsg,
-			})
-			slog.Warn("release failed", "release_id", rel.ID, "project", projectRow.Name, "step", step.StepKey, "err", errMsg)
+			stop(ev, stepLogText)
 			return
 		}
 
-		_, _ = s.db.NewUpdate().
+		if _, err := s.db.NewUpdate().
 			Model((*db.ReleaseStep)(nil)).
-			Set("status = ?, log_text = ?, finished_at = ?", db.StepStatusSucceeded, logBuf.String(), stepEnd).
+			Set("status = ?, log_text = ?, finished_at = ?", db.StepStatusSucceeded, stepLogText, stepEnd).
 			Where("id = ?", step.ID).
-			Exec(dbCtx)
+			Exec(dbCtx); err != nil {
+			writeFailed(err)
+			return
+		}
 		s.stream.Publish(rel.ID, StreamEvent{
 			Type:       "step",
 			ReleaseID:  rel.ID,
@@ -503,7 +562,7 @@ func (s *Service) runRelease(
 	}
 
 	finished := time.Now().UTC()
-	_ = s.db.RunInTx(dbCtx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+	if err := s.db.RunInTx(dbCtx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewUpdate().
 			Model((*db.Release)(nil)).
 			Set("status = ?, finished_at = ?", db.ReleaseStatusSucceeded, finished).
@@ -511,13 +570,24 @@ func (s *Service) runRelease(
 			Exec(ctx); err != nil {
 			return err
 		}
-		_, err := tx.NewUpdate().
+		res, err := tx.NewUpdate().
 			Model((*db.Project)(nil)).
 			Set("state = ?, current_release_id = ?, updated_at = ?", db.ProjectStateRunning, rel.ID, finished).
-			Where("id = ?", projectRow.ID).
+			Where("id = ? AND deleted_at IS NULL", projectRow.ID).
 			Exec(ctx)
-		return err
-	})
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return errors.New("project no longer active")
+		}
+		return nil
+	}); err != nil {
+		writeFailed(err)
+		return
+	}
 	s.stream.Publish(rel.ID, StreamEvent{
 		Type:      "done",
 		ReleaseID: rel.ID,
@@ -590,27 +660,30 @@ func (s *Service) runRemoteStep(
 	}
 }
 
-func (s *Service) finishCanceled(ctx context.Context, releaseID, fromStepOrder int64) {
+func (s *Service) finishStopped(ctx context.Context, ev StreamEvent, logText string) error {
 	now := time.Now().UTC()
-	_, _ = s.db.NewUpdate().
-		Model((*db.ReleaseStep)(nil)).
-		Set("status = ?", db.StepStatusSkipped).
-		Where("release_id = ? AND step_order >= ? AND status = ?", releaseID, fromStepOrder, db.StepStatusPending).
-		Exec(ctx)
-	_, _ = s.db.NewUpdate().
-		Model((*db.Release)(nil)).
-		Set("status = ?, error_message = ?, finished_at = ?", db.ReleaseStatusCanceled, "canceled by user", now).
-		Where("id = ?", releaseID).
-		Exec(ctx)
-	s.stream.Publish(releaseID, StreamEvent{
-		Type:         "done",
-		ReleaseID:    releaseID,
-		Status:       db.ReleaseStatusCanceled,
-		ErrorMessage: "canceled by user",
+	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.NewUpdate().Model((*db.ReleaseStep)(nil)).
+			Set("status = ?, error_message = ?, log_text = ?, finished_at = ?", ev.StepStatus, ev.ErrorMessage, logText, now).
+			Where("release_id = ? AND status = ?", ev.ReleaseID, db.StepStatusRunning).
+			Exec(ctx); err != nil {
+			return err
+		}
+		if _, err := tx.NewUpdate().Model((*db.ReleaseStep)(nil)).
+			Set("status = ?", db.StepStatusSkipped).
+			Where("release_id = ? AND status = ?", ev.ReleaseID, db.StepStatusPending).
+			Exec(ctx); err != nil {
+			return err
+		}
+		_, err := tx.NewUpdate().Model((*db.Release)(nil)).
+			Set("status = ?, error_message = ?, finished_at = ?", ev.Status, ev.ErrorMessage, now).
+			Where("id = ? AND status IN (?, ?)", ev.ReleaseID, db.ReleaseStatusPending, db.ReleaseStatusRunning).
+			Exec(ctx)
+		return err
 	})
 }
 
-func (s *Service) hydrateViews(ctx context.Context, rows []db.Release) ([]ReleaseView, error) {
+func (s *Service) hydrateViews(ctx context.Context, rows []db.Release, summary bool) ([]ReleaseView, error) {
 	if len(rows) == 0 {
 		return []ReleaseView{}, nil
 	}
@@ -638,17 +711,19 @@ func (s *Service) hydrateViews(ctx context.Context, rows []db.Release) ([]Releas
 		targetNames[t.ID] = t.Name
 	}
 
-	var allSteps []db.ReleaseStep
-	if err := s.db.NewSelect().
-		Model(&allSteps).
-		Where("release_id IN (?)", bun.In(releaseIDs)).
-		OrderExpr("release_id ASC, step_order ASC").
-		Scan(ctx); err != nil {
-		return nil, fmt.Errorf("load release steps: %w", err)
-	}
 	stepsByRel := make(map[int64][]db.ReleaseStep, len(rows))
-	for _, st := range allSteps {
-		stepsByRel[st.ReleaseID] = append(stepsByRel[st.ReleaseID], st)
+	if !summary {
+		var allSteps []db.ReleaseStep
+		if err := s.db.NewSelect().
+			Model(&allSteps).
+			Where("release_id IN (?)", bun.In(releaseIDs)).
+			OrderExpr("release_id ASC, step_order ASC").
+			Scan(ctx); err != nil {
+			return nil, fmt.Errorf("load release steps: %w", err)
+		}
+		for _, st := range allSteps {
+			stepsByRel[st.ReleaseID] = append(stepsByRel[st.ReleaseID], st)
+		}
 	}
 
 	out := make([]ReleaseView, 0, len(rows))

@@ -106,7 +106,7 @@ const laneEditorTheme = EditorView.theme({
   },
 })
 
-export function ManifestEditor({
+export default function ManifestEditor({
   projectName,
   targetType,
   value,

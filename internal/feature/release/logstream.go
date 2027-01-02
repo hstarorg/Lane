@@ -72,6 +72,10 @@ func (s *LiveLogStream) Publish(releaseID int64, ev StreamEvent) {
 		if sub.closed {
 			continue
 		}
+		// Reserve the last slot for the terminal event even during a log burst.
+		if ev.Type != "done" && len(sub.ch) >= cap(sub.ch)-1 {
+			continue
+		}
 		select {
 		case sub.ch <- ev:
 		default:

@@ -447,4 +447,90 @@ func TestTestRegistryAuthBearerAndBasic(t *testing.T) {
 	if resp.StatusCode != http.StatusFound || leakedAuth {
 		t.Fatalf("expected agent client to refuse redirect (status=%d, leaked=%v)", resp.StatusCode, leakedAuth)
 	}
+
+	// 7. Bearer realm pointing to cloud metadata / link-local IP MUST be blocked.
+	metaReg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="http://169.254.169.254/latest/meta-data/",service="evil"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer metaReg.Close()
+	if err := TestRegistryAuth(context.Background(), RegistryAuth{
+		Server:     metaReg.URL,
+		Username:   "admin",
+		Password:   "secret",
+		IsInsecure: true,
+	}); err == nil || !strings.Contains(err.Error(), "blocked") {
+		t.Fatalf("expected metadata realm to be blocked, got %v", err)
+	}
+
+	// 8. Cross-host Bearer realm MUST NOT inherit IsInsecure (rejects plain HTTP on a different host).
+	crossRealmReg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="http://evil.example/token",service="evil"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer crossRealmReg.Close()
+	if err := TestRegistryAuth(context.Background(), RegistryAuth{
+		Server:     crossRealmReg.URL,
+		Username:   "admin",
+		Password:   "secret",
+		IsInsecure: true,
+	}); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("expected cross-host HTTP realm to be rejected even when IsInsecure=true, got %v", err)
+	}
+}
+
+func TestFilterRegistriesForRelease(t *testing.T) {
+	all := []RegistryAuth{
+		{Server: "ghcr.io", Username: "u1", Password: "p1"},
+		{Server: "scr.abcde.sh", Username: "u2", Password: "p2"},
+		{Server: DockerHubRegistryServer, Username: "u3", Password: "p3"},
+	}
+
+	// Expands ${REGISTRY} and ${VERSION} before matching registry hosts.
+	got := FilterRegistriesForRelease(ReleaseRequest{
+		ManifestYAML: "services:\n  api:\n    image: ${REG_HOST}/team/api:${VERSION}\n  cache:\n    image: redis:7-alpine\n",
+		EnvVars:      map[string]string{"REG_HOST": "SCR.abcde.sh"},
+		Version:      "2.0.0",
+	}, all)
+	if len(got) != 2 || got[0].Server != "scr.abcde.sh" || got[1].Server != DockerHubRegistryServer {
+		t.Fatalf("filtered compose registries = %+v, want [scr.abcde.sh, docker hub]", got)
+	}
+
+	for image, want := range map[string]string{
+		"$REG/team/app:v1":                "ghcr.io",
+		"${REG-scr.abcde.sh}/team/app":    "ghcr.io",
+		"${UNSET-scr.abcde.sh}/team/app":  "scr.abcde.sh",
+		"${EMPTY-scr.abcde.sh}/team/app":  "",
+		"${EMPTY:-scr.abcde.sh}/team/app": "scr.abcde.sh",
+		"${REG:?registry required}/app":   "ghcr.io",
+		"$UNSET/team/app":                 "",
+		"$$REG/team/app":                  "",
+	} {
+		got := FilterRegistriesForRelease(ReleaseRequest{
+			ManifestYAML: "services:\n  api:\n    image: " + image + "\n",
+			EnvVars:      map[string]string{"REG": "ghcr.io", "EMPTY": ""},
+		}, all)
+		if want == "" && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 || got[0].Server != want {
+			t.Errorf("image %q: expected only %q, got %v", image, want, got)
+		}
+	}
+
+	// Manifest referencing only ghcr.io receives ONLY ghcr.io (never scr.abcde.sh or docker hub).
+	k8sGot := FilterRegistriesForRelease(ReleaseRequest{
+		ManifestYAML: "apiVersion: apps/v1\nkind: Deployment\nspec:\n  template:\n    spec:\n      initContainers:\n        - name: migrate\n          image: ghcr.io/org/migrator@sha256:abcdef\n      containers:\n        - name: app\n          image: ghcr.io/org/app:1.0\n",
+	}, all)
+	if len(k8sGot) != 1 || k8sGot[0].Server != "ghcr.io" {
+		t.Fatalf("filtered k8s registries = %+v, want [ghcr.io]", k8sGot)
+	}
+
+	// Manifest referencing an unconfigured public registry receives zero credentials.
+	none := FilterRegistriesForRelease(ReleaseRequest{
+		ManifestYAML: "services:\n  web:\n    image: quay.io/org/web:latest\n",
+	}, all)
+	if len(none) != 0 {
+		t.Fatalf("expected 0 registries for unconfigured host, got %+v", none)
+	}
 }

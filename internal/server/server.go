@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,7 +20,8 @@ import (
 func New(database *bun.DB, uiFS fs.FS, version string) *echo.Echo {
 	defaultErrHandler := echo.DefaultHTTPErrorHandler(false)
 	e := echo.NewWithConfig(echo.Config{
-		Logger: slog.Default(),
+		Logger:      slog.Default(),
+		IPExtractor: echo.ExtractIPDirect(),
 		HTTPErrorHandler: func(c *echo.Context, err error) {
 			if resp, uwErr := echo.UnwrapResponse(c.Response()); uwErr == nil && resp.Committed {
 				return
@@ -102,6 +104,60 @@ func sameOriginGuard(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		return next(c)
 	}
+}
+
+// ConfigureTrustedProxies sets Echo's IPExtractor so c.RealIP() (and auth rate limiting)
+// honors X-Forwarded-For only from configured reverse proxy hops.
+// Empty raw keeps direct peer extraction; "private" trusts loopback and RFC1918 networks;
+// otherwise raw is a comma-separated list of IPs or CIDRs.
+func ConfigureTrustedProxies(e *echo.Echo, raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		e.IPExtractor = echo.ExtractIPDirect()
+		return nil
+	}
+	if strings.EqualFold(trimmed, "private") {
+		e.IPExtractor = echo.ExtractIPFromXFFHeader(
+			echo.TrustLoopback(true),
+			echo.TrustLinkLocal(false),
+			echo.TrustPrivateNet(true),
+		)
+		return nil
+	}
+	opts := []echo.TrustOption{
+		echo.TrustLoopback(false),
+		echo.TrustLinkLocal(false),
+		echo.TrustPrivateNet(false),
+	}
+	for _, entry := range strings.Split(trimmed, ",") {
+		part := strings.TrimSpace(entry)
+		if part == "" {
+			continue
+		}
+		if strings.Contains(part, "/") {
+			_, ipNet, err := net.ParseCIDR(part)
+			if err != nil {
+				return errors.New("invalid trusted proxy CIDR: " + part)
+			}
+			opts = append(opts, echo.TrustIPRange(ipNet))
+			continue
+		}
+		ip := net.ParseIP(part)
+		if ip == nil {
+			return errors.New("invalid trusted proxy IP: " + part)
+		}
+		bits := 32
+		if ip.To4() == nil {
+			bits = 128
+		}
+		opts = append(opts, echo.TrustIPRange(&net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}))
+	}
+	if len(opts) == 3 {
+		e.IPExtractor = echo.ExtractIPDirect()
+		return nil
+	}
+	e.IPExtractor = echo.ExtractIPFromXFFHeader(opts...)
+	return nil
 }
 
 func Start(ctx context.Context, e *echo.Echo, addr string) error {

@@ -117,12 +117,19 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (Registr
 		return RegistryView{}, db.WrapErr(err)
 	}
 
+	serverChanged := false
 	if in.Server != nil {
 		server, err := provider.NormalizeRegistryServer(*in.Server)
 		if err != nil {
 			return RegistryView{}, errs.BadRequest(err.Error())
 		}
+		serverChanged = server != row.Server
 		row.Server = server
+	}
+	insecureEscalated := in.IsInsecure != nil && *in.IsInsecure && !row.IsInsecure
+	hasNewPassword := in.Password != nil && *in.Password != ""
+	if (serverChanged || insecureEscalated) && !hasNewPassword {
+		return RegistryView{}, errs.BadRequest("password must be re-entered when changing registry server or enabling insecure mode")
 	}
 	if in.Username != nil {
 		username := strings.TrimSpace(*in.Username)
@@ -131,7 +138,7 @@ func (s *Service) Update(ctx context.Context, id int64, in UpdateInput) (Registr
 		}
 		row.Username = username
 	}
-	if in.Password != nil && *in.Password != "" {
+	if hasNewPassword {
 		enc, err := crypto.EncryptSecrets(s.secretKey, map[string]string{"password": *in.Password})
 		if err != nil {
 			return RegistryView{}, fmt.Errorf("encrypt registry password: %w", err)
@@ -167,21 +174,32 @@ func (s *Service) Test(ctx context.Context, in TestInput) (TestResult, error) {
 		if err := s.db.NewSelect().Model(row).Where("id = ?", *in.ID).Scan(ctx); err != nil {
 			return TestResult{}, db.WrapErr(err)
 		}
+		serverChanged := false
 		if strings.TrimSpace(server) == "" {
 			server = row.Server
+		} else {
+			normIn, err := provider.NormalizeRegistryServer(server)
+			if err != nil {
+				return TestResult{}, errs.BadRequest(err.Error())
+			}
+			serverChanged = normIn != row.Server
 		}
 		if username == "" {
 			username = row.Username
 		}
+		if in.IsInsecure == nil {
+			isInsecure = row.IsInsecure
+		}
+		insecureEscalated := isInsecure && !row.IsInsecure
 		if password == "" {
+			if serverChanged || insecureEscalated {
+				return TestResult{}, errs.BadRequest("password must be re-entered when changing registry server or enabling insecure mode")
+			}
 			dec, err := crypto.DecryptSecrets(s.secretKey, row.PasswordEncrypted)
 			if err != nil {
 				return TestResult{}, fmt.Errorf("decrypt registry password: %w", err)
 			}
 			password = dec["password"]
-		}
-		if in.IsInsecure == nil {
-			isInsecure = row.IsInsecure
 		}
 	}
 

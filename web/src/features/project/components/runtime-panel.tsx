@@ -1,6 +1,5 @@
 import {
   memo,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -22,7 +21,6 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { useTranslation } from "react-i18next"
-import i18n from "@/i18n"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -33,8 +31,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { copyToClipboard } from "@/lib/utils"
-import { getProjectRuntimeApi } from "../api"
-import { useProjectStore } from "../store-context"
 import type {
   PortMapping,
   ProjectState,
@@ -288,79 +284,6 @@ function dedupePorts(ports: PortMapping[]): { key: string; label: string; publis
     out.push({ key: label, label, published: Boolean(p.published_port) })
   }
   return out
-}
-
-export function useProjectRuntime(
-  projectName: string,
-  projectState: ProjectState,
-) {
-  const { syncProjectRuntimeState } = useProjectStore()
-  const [services, setServices] = useState<ServiceRuntime[]>([])
-  const [activeTargetName, setActiveTargetName] = useState<string | null>(null)
-  const [loading, setLoading] = useState(projectState !== "inactive")
-  const [error, setError] = useState<string | null>(null)
-
-  const refresh = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const snap = await getProjectRuntimeApi(projectName, signal)
-        setServices(snap.services)
-        setActiveTargetName(snap.target_name ?? null)
-        syncProjectRuntimeState(projectName, snap.state, snap.current_release_id)
-        setError(null)
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return
-        setError(
-          err instanceof Error
-            ? err.message
-            : i18n.t("projects.runtime.errInspect"),
-        )
-      } finally {
-        if (!signal?.aborted) {
-          setLoading(false)
-        }
-      }
-    },
-    [projectName, syncProjectRuntimeState],
-  )
-
-  useEffect(() => {
-    const controller = new AbortController()
-    const poll = (signal?: AbortSignal) => {
-      getProjectRuntimeApi(projectName, signal)
-        .then((snap) => {
-          setServices(snap.services)
-          setActiveTargetName(snap.target_name ?? null)
-          syncProjectRuntimeState(
-            projectName,
-            snap.state,
-            snap.current_release_id,
-          )
-          setError(null)
-        })
-        .catch((err: unknown) => {
-          if (err instanceof DOMException && err.name === "AbortError") return
-          setError(
-            err instanceof Error
-              ? err.message
-              : i18n.t("projects.runtime.errInspect"),
-          )
-        })
-        .finally(() => {
-          if (!signal?.aborted) {
-            setLoading(false)
-          }
-        })
-    }
-    poll(controller.signal)
-    const timer = window.setInterval(() => poll(), 10_000)
-    return () => {
-      controller.abort()
-      window.clearInterval(timer)
-    }
-  }, [projectName, syncProjectRuntimeState])
-
-  return { services, activeTargetName, loading, error, refresh }
 }
 
 interface ServiceStatusStripProps {
